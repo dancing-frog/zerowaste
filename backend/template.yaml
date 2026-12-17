@@ -96,6 +96,54 @@ Resources:
             Path: /batches
             Method: GET
 
+  ClaimBatchFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/claimBatch.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref FoodBatchesTable
+      Events:
+        ClaimBatch:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ZeroWasteApi
+            Path: /batches/{batchId}/claim
+            Method: POST
+
+  CheckinBatchFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/checkinBatch.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref FoodBatchesTable
+      Events:
+        CheckinBatch:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ZeroWasteApi
+            Path: /batches/{batchId}/checkin
+            Method: POST
+
+  DeliverBatchFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/deliverBatch.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref FoodBatchesTable
+      Events:
+        DeliverBatch:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ZeroWasteApi
+            Path: /batches/{batchId}/deliver
+            Method: POST
+
 Outputs:
   ApiEndpoint:
     Description: Base URL for the ZeroWaste HTTP API
