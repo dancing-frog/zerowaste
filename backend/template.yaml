@@ -1,0 +1,74 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: ZeroWaste - Winter Wedding Food Rescue
+
+Globals:
+  Function:
+    Runtime: nodejs24.x
+    Timeout: 10
+    MemorySize: 256
+    Architectures:
+      - arm64
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref FoodBatchesTable
+        ALERTS_TOPIC_ARN: !Ref ZeroWasteAlertsTopic
+
+Resources:
+  ZeroWasteApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+
+  FoodBatchesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: FoodBatches
+      BillingMode: PROVISIONED
+      ProvisionedThroughput:
+        ReadCapacityUnits: 5
+        WriteCapacityUnits: 5
+      AttributeDefinitions:
+        - AttributeName: batchId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: batchId
+          KeyType: HASH
+
+  ZeroWasteAlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: ZeroWasteAlerts
+
+  HealthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/health.handler
+      Events:
+        HealthCheck:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ZeroWasteApi
+            Path: /health
+            Method: GET
+
+Outputs:
+  ApiEndpoint:
+    Description: Base URL for the ZeroWaste HTTP API
+    Value: !Sub "https://${ZeroWasteApi}.execute-api.${AWS::Region}.amazonaws.com"
+  TableName:
+    Description: DynamoDB table name
+    Value: !Ref FoodBatchesTable
+  AlertsTopicArn:
+    Description: SNS Topic ARN for ZeroWaste alerts
+    Value: !Ref ZeroWasteAlertsTopic

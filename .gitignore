@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.env
+.env.*
+.aws-sam/
+PROJECT_CONTEXT.txt
