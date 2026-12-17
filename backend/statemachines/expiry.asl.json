@@ -1,0 +1,29 @@
+{
+  "Comment": "Wait for food safety window, then expire batch if still OPEN or CLAIMED",
+  "StartAt": "WaitForSafetyWindow",
+  "States": {
+    "WaitForSafetyWindow": {
+      "Type": "Wait",
+      "SecondsPath": "$.waitSeconds",
+      "Next": "ExpireIfUndelivered"
+    },
+    "ExpireIfUndelivered": {
+      "Type": "Task",
+      "Resource": "${ExpireBatchFunctionArn}",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "End": true
+    }
+  }
+}

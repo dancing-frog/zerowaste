@@ -58,7 +58,8 @@ export const handler = async (event) => {
       new UpdateCommand({
         TableName: process.env.TABLE_NAME,
         Key: { batchId },
-        UpdateExpression: "SET #s = :checkedIn, checkedInAt = :now",
+        UpdateExpression:
+          "SET #s = :checkedIn, checkedInAt = :now, claimExpiresAt = :nullVal",
         ConditionExpression:
           "attribute_exists(batchId) AND #s = :claimed AND claimedBy = :volunteerId AND expiresAt > :now",
         ExpressionAttributeNames: { "#s": "status" },
@@ -67,6 +68,7 @@ export const handler = async (event) => {
           ":checkedIn": "CHECKED_IN",
           ":volunteerId": volunteerId,
           ":now": now,
+          ":nullVal": null,
         },
         ReturnValues: "ALL_NEW",
       })

@@ -1,0 +1,29 @@
+{
+  "Comment": "Wait for volunteer check-in window, then auto-release batch if volunteer is a no-show",
+  "StartAt": "WaitForCheckIn",
+  "States": {
+    "WaitForCheckIn": {
+      "Type": "Wait",
+      "SecondsPath": "$.waitSeconds",
+      "Next": "ReleaseIfNoShow"
+    },
+    "ReleaseIfNoShow": {
+      "Type": "Task",
+      "Resource": "${ReleaseNoShowFunctionArn}",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "End": true
+    }
+  }
+}

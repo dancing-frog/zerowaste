@@ -67,11 +67,16 @@ Resources:
     Properties:
       CodeUri: src/
       Handler: handlers/createBatch.handler
+      Environment:
+        Variables:
+          EXPIRY_STATE_MACHINE_ARN: !Ref ExpiryStateMachine
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref FoodBatchesTable
         - SNSPublishMessagePolicy:
             TopicName: !GetAtt ZeroWasteAlertsTopic.TopicName
+        - StepFunctionsExecutionPolicy:
+            StateMachineName: !GetAtt ExpiryStateMachine.Name
       Events:
         CreateBatch:
           Type: HttpApi
@@ -101,9 +106,14 @@ Resources:
     Properties:
       CodeUri: src/
       Handler: handlers/claimBatch.handler
+      Environment:
+        Variables:
+          NOSHOW_STATE_MACHINE_ARN: !Ref NoShowReleaseStateMachine
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref FoodBatchesTable
+        - StepFunctionsExecutionPolicy:
+            StateMachineName: !GetAtt NoShowReleaseStateMachine.Name
       Events:
         ClaimBatch:
           Type: HttpApi
@@ -144,6 +154,48 @@ Resources:
             Path: /batches/{batchId}/deliver
             Method: POST
 
+  ReleaseNoShowFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/releaseIfNoShow.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref FoodBatchesTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt ZeroWasteAlertsTopic.TopicName
+
+  ExpireBatchFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/expireBatch.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref FoodBatchesTable
+
+  NoShowReleaseStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: STANDARD
+      DefinitionUri: statemachines/noShowRelease.asl.json
+      DefinitionSubstitutions:
+        ReleaseNoShowFunctionArn: !GetAtt ReleaseNoShowFunction.Arn
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ReleaseNoShowFunction
+
+  ExpiryStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: STANDARD
+      DefinitionUri: statemachines/expiry.asl.json
+      DefinitionSubstitutions:
+        ExpireBatchFunctionArn: !GetAtt ExpireBatchFunction.Arn
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ExpireBatchFunction
+
 Outputs:
   ApiEndpoint:
     Description: Base URL for the ZeroWaste HTTP API
@@ -154,3 +206,9 @@ Outputs:
   AlertsTopicArn:
     Description: SNS Topic ARN for ZeroWaste alerts
     Value: !Ref ZeroWasteAlertsTopic
+  NoShowStateMachineArn:
+    Description: ARN of the No-Show Auto-Release Step Functions state machine
+    Value: !Ref NoShowReleaseStateMachine
+  ExpiryStateMachineArn:
+    Description: ARN of the Food Safety Expiry Step Functions state machine
+    Value: !Ref ExpiryStateMachine

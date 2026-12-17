@@ -2,10 +2,12 @@ import crypto from "node:crypto";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, PutCommand } from "@aws-sdk/lib-dynamodb";
 import { SNSClient, PublishCommand } from "@aws-sdk/client-sns";
+import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { json, errorResponse } from "../lib/response.mjs";
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sns = new SNSClient({});
+const sfn = new SFNClient({});
 
 function parseBody(event) {
   if (!event?.body) {
@@ -111,6 +113,7 @@ export const handler = async (event) => {
     status: "OPEN",
     claimedBy: null,
     claimedAt: null,
+    claimExpiresAt: null,
     checkedInAt: null,
     deliveredAt: null,
     demoMode: value.demoMode,
@@ -165,5 +168,32 @@ export const handler = async (event) => {
     );
   }
 
-  return json(201, { batch });
+  const waitSeconds = batch.demoMode
+    ? 90
+    : Math.max(1, Math.ceil(value.safetyMinutes * 60));
+
+  let expiryExecutionArn = null;
+  if (process.env.EXPIRY_STATE_MACHINE_ARN) {
+    try {
+      const exec = await sfn.send(
+        new StartExecutionCommand({
+          stateMachineArn: process.env.EXPIRY_STATE_MACHINE_ARN,
+          input: JSON.stringify({
+            batchId: batch.batchId,
+            waitSeconds,
+          }),
+        })
+      );
+      expiryExecutionArn = exec.executionArn ?? null;
+    } catch (err) {
+      console.error(
+        `Failed to start expiry state machine for batch ${batch.batchId}:`,
+        err
+      );
+    }
+  } else {
+    console.error("EXPIRY_STATE_MACHINE_ARN is not configured");
+  }
+
+  return json(201, { batch, expiryExecutionArn });
 };

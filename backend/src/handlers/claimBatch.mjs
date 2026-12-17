@@ -4,9 +4,11 @@ import {
   GetCommand,
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
+import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { json, errorResponse } from "../lib/response.mjs";
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+const sfn = new SFNClient({});
 
 function parseVolunteerInput(event) {
   const rawBatchId = event?.pathParameters?.batchId;
@@ -74,7 +76,65 @@ export const handler = async (event) => {
       })
     );
 
-    return json(200, { batch: result.Attributes });
+    let finalBatch = result.Attributes;
+    const waitSeconds = finalBatch.demoMode ? 20 : 900;
+    const claimExpiresAt = now + waitSeconds * 1000;
+
+    try {
+      const claimExpiryResult = await ddb.send(
+        new UpdateCommand({
+          TableName: process.env.TABLE_NAME,
+          Key: { batchId },
+          UpdateExpression: "SET claimExpiresAt = :claimExpiresAt",
+          ConditionExpression:
+            "#s = :claimed AND claimedBy = :volunteerId AND claimedAt = :now",
+          ExpressionAttributeNames: { "#s": "status" },
+          ExpressionAttributeValues: {
+            ":claimExpiresAt": claimExpiresAt,
+            ":claimed": "CLAIMED",
+            ":volunteerId": volunteerId,
+            ":now": now,
+          },
+          ReturnValues: "ALL_NEW",
+        })
+      );
+      finalBatch = claimExpiryResult.Attributes;
+    } catch (claimExpiryErr) {
+      if (claimExpiryErr?.name !== "ConditionalCheckFailedException") {
+        console.error(
+          `Failed to set claimExpiresAt for batch ${batchId}:`,
+          claimExpiryErr
+        );
+      }
+    }
+
+    let noShowExecutionArn = null;
+    if (process.env.NOSHOW_STATE_MACHINE_ARN) {
+      try {
+        const exec = await sfn.send(
+          new StartExecutionCommand({
+            stateMachineArn: process.env.NOSHOW_STATE_MACHINE_ARN,
+            input: JSON.stringify({
+              batchId,
+              volunteerId,
+              claimedAt: now,
+              traysTotal: finalBatch.traysTotal,
+              waitSeconds,
+            }),
+          })
+        );
+        noShowExecutionArn = exec.executionArn ?? null;
+      } catch (sfnErr) {
+        console.error(
+          `Failed to start no-show state machine for batch ${batchId}:`,
+          sfnErr
+        );
+      }
+    } else {
+      console.error("NOSHOW_STATE_MACHINE_ARN is not configured");
+    }
+
+    return json(200, { batch: finalBatch, noShowExecutionArn });
   } catch (err) {
     if (err?.name !== "ConditionalCheckFailedException") {
       console.error(`Failed to claim batch ${batchId}:`, err);
