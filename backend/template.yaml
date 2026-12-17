@@ -62,6 +62,40 @@ Resources:
             Path: /health
             Method: GET
 
+  CreateBatchFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/createBatch.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref FoodBatchesTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt ZeroWasteAlertsTopic.TopicName
+      Events:
+        CreateBatch:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ZeroWasteApi
+            Path: /batches
+            Method: POST
+
+  ListBatchesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/listBatches.handler
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref FoodBatchesTable
+      Events:
+        ListBatches:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ZeroWasteApi
+            Path: /batches
+            Method: GET
+
 Outputs:
   ApiEndpoint:
     Description: Base URL for the ZeroWaste HTTP API
