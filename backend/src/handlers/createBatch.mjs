@@ -3,7 +3,7 @@ import { PutCommand } from "@aws-sdk/lib-dynamodb";
 import { StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { getDdb, getSfn } from "../lib/clients.mjs";
 import { json, errorResponse } from "../lib/response.mjs";
-import { parseJsonBody } from "../lib/request.mjs";
+import { parseJsonBody, validateCoordinates } from "../lib/request.mjs";
 import { historyEntry, publishBatchAlert } from "../lib/batches.mjs";
 
 function validateInput(body) {
@@ -45,6 +45,11 @@ function validateInput(body) {
     errors.push("demoMode must be a boolean when provided");
   }
 
+  const coords = validateCoordinates(body.lat, body.lng);
+  if (coords.errors) {
+    errors.push(...coords.errors);
+  }
+
   if (errors.length > 0) {
     return { errors };
   }
@@ -54,6 +59,8 @@ function validateInput(body) {
       venueName: body.venueName.trim(),
       foodSummary: body.foodSummary.trim(),
       location: (body.location ?? "").trim(),
+      lat: coords.lat,
+      lng: coords.lng,
       traysTotal: body.traysTotal,
       safetyMinutes: body.safetyMinutes ?? 90,
       demoMode: Boolean(body.demoMode ?? false),
@@ -85,6 +92,8 @@ export const handler = async (event) => {
     venueName: value.venueName,
     foodSummary: value.foodSummary,
     location: value.location,
+    lat: value.lat,
+    lng: value.lng,
     traysTotal: value.traysTotal,
     traysAvailable: value.traysTotal,
     status: "OPEN",

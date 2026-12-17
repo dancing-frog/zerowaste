@@ -101,27 +101,28 @@ async function main() {
     badRawResults.join(", ")
   );
 
+  const validCoords = { lat: 28.613939, lng: 77.209021 };
   const badBatchPayloads = [
-    ["missing venueName", { foodSummary: "Rice", traysTotal: 5 }],
-    ["blank venueName", { venueName: "   ", foodSummary: "Rice", traysTotal: 5 }],
-    ["missing foodSummary", { venueName: "Hall", traysTotal: 5 }],
-    ["blank foodSummary", { venueName: "Hall", foodSummary: "  ", traysTotal: 5 }],
-    ["traysTotal=0", { venueName: "Hall", foodSummary: "Rice", traysTotal: 0 }],
-    ["traysTotal=-1", { venueName: "Hall", foodSummary: "Rice", traysTotal: -1 }],
-    ["traysTotal=1.5", { venueName: "Hall", foodSummary: "Rice", traysTotal: 1.5 }],
-    ["traysTotal='5'", { venueName: "Hall", foodSummary: "Rice", traysTotal: "5" }],
-    ["traysTotal missing", { venueName: "Hall", foodSummary: "Rice" }],
+    ["missing venueName", { foodSummary: "Rice", traysTotal: 5, ...validCoords }],
+    ["blank venueName", { venueName: "   ", foodSummary: "Rice", traysTotal: 5, ...validCoords }],
+    ["missing foodSummary", { venueName: "Hall", traysTotal: 5, ...validCoords }],
+    ["blank foodSummary", { venueName: "Hall", foodSummary: "  ", traysTotal: 5, ...validCoords }],
+    ["traysTotal=0", { venueName: "Hall", foodSummary: "Rice", traysTotal: 0, ...validCoords }],
+    ["traysTotal=-1", { venueName: "Hall", foodSummary: "Rice", traysTotal: -1, ...validCoords }],
+    ["traysTotal=1.5", { venueName: "Hall", foodSummary: "Rice", traysTotal: 1.5, ...validCoords }],
+    ["traysTotal='5'", { venueName: "Hall", foodSummary: "Rice", traysTotal: "5", ...validCoords }],
+    ["traysTotal missing", { venueName: "Hall", foodSummary: "Rice", ...validCoords }],
     [
       "safetyMinutes=0",
-      { venueName: "Hall", foodSummary: "Rice", traysTotal: 5, safetyMinutes: 0 },
+      { venueName: "Hall", foodSummary: "Rice", traysTotal: 5, safetyMinutes: 0, ...validCoords },
     ],
     [
       "safetyMinutes=-5",
-      { venueName: "Hall", foodSummary: "Rice", traysTotal: 5, safetyMinutes: -5 },
+      { venueName: "Hall", foodSummary: "Rice", traysTotal: 5, safetyMinutes: -5, ...validCoords },
     ],
     [
       "safetyMinutes='abc'",
-      { venueName: "Hall", foodSummary: "Rice", traysTotal: 5, safetyMinutes: "abc" },
+      { venueName: "Hall", foodSummary: "Rice", traysTotal: 5, safetyMinutes: "abc", ...validCoords },
     ],
   ];
   const badPayloadResults = [];
@@ -135,11 +136,48 @@ async function main() {
     `${badPayloadResults.length} cases: all 400 = ${badPayloadResults.every((e) => e.endsWith(":400"))}`
   );
 
+  const baseValid = { venueName: "Hall", foodSummary: "Rice", traysTotal: 5 };
+  const badCoordPayloads = [
+    ["missing both", { ...baseValid }],
+    ["only lat", { ...baseValid, lat: 28.613939 }],
+    ["only lng", { ...baseValid, lng: 77.209021 }],
+    ["string lat", { ...baseValid, lat: "28.6139", lng: 77.209021 }],
+    ["string lng", { ...baseValid, lat: 28.613939, lng: "77.2090" }],
+    ["null lat", { ...baseValid, lat: null, lng: 77.209021 }],
+    ["boolean lng", { ...baseValid, lat: 28.613939, lng: true }],
+    ["lat=91", { ...baseValid, lat: 91, lng: 77.209021 }],
+    ["lat=-90.1", { ...baseValid, lat: -90.1, lng: 77.209021 }],
+    ["lng=181", { ...baseValid, lat: 28.613939, lng: 181 }],
+    ["lng=-180.1", { ...baseValid, lat: 28.613939, lng: -180.1 }],
+    ["null island (0,0)", { ...baseValid, lat: 0, lng: 0 }],
+  ];
+  const badCoordResults = [];
+  let nullIslandMessageOk = false;
+  for (const [label, payload] of badCoordPayloads) {
+    const res = await pacedJson("POST", "/batches", payload);
+    badCoordResults.push(`${label}:${res.status}`);
+    if (label === "null island (0,0)") {
+      nullIslandMessageOk =
+        Array.isArray(res.body?.details) &&
+        res.body.details.includes("Coordinates (0, 0) are not allowed");
+    }
+  }
+  runner.record(
+    "2b2. POST /batches rejects invalid/missing/out-of-range/null-island coordinates (400)",
+    badCoordResults.every((entry) => entry.endsWith(":400")) &&
+      nullIslandMessageOk,
+    `${badCoordResults.length} cases: all 400 = ${badCoordResults.every((e) => e.endsWith(":400"))}, nullIslandMsg=${nullIslandMessageOk}`
+  );
+
   const traysTotal = 15;
+  const expectedLat = 28.613939;
+  const expectedLng = 77.209022;
   const createRes = await pacedJson("POST", "/batches", {
     venueName: "Audit Concurrency Banquet Hall",
     foodSummary: "15 trays veg pulao and paneer tikka",
     location: "Malviya Nagar, Jaipur",
+    lat: 28.6139391234,
+    lng: 77.2090219876,
     traysTotal,
     safetyMinutes: 90,
     demoMode: false,
@@ -154,6 +192,8 @@ async function main() {
     typeof batchId === "string" &&
     createdBatch?.status === "OPEN" &&
     createdBatch?.entityType === "BATCH" &&
+    createdBatch?.lat === expectedLat &&
+    createdBatch?.lng === expectedLng &&
     typeof pickupCode === "string" &&
     /^\d{4}$/.test(pickupCode) &&
     createdBatch?.claimExpiresAt === null &&
@@ -165,9 +205,9 @@ async function main() {
     typeof createRes.body?.expiryExecutionArn === "string";
 
   runner.record(
-    "2c. POST /batches creates standard batch with PIN, TTL, history, SFN",
+    "2c. POST /batches creates standard batch with rounded lat/lng, PIN, TTL, history, SFN",
     standardCreateOk,
-    `HTTP ${createRes.status}, batchId=${batchId || "none"}, pin=${pickupCode || "missing"}, ttlDelta=${(createdBatch?.ttl ?? 0) - expectedTtl}s`
+    `HTTP ${createRes.status}, batchId=${batchId || "none"}, coords=(${createdBatch?.lat},${createdBatch?.lng}), pin=${pickupCode || "missing"}`
   );
 
   if (!standardCreateOk) {
@@ -180,6 +220,8 @@ async function main() {
     venueName: "Audit Demo Timing Lawn",
     foodSummary: "6 trays gulab jamun",
     location: "Bani Park, Jaipur",
+    lat: 26.912434,
+    lng: 75.78727,
     traysTotal: 6,
     demoMode: true,
   });
@@ -187,11 +229,13 @@ async function main() {
   const demoCreateOk =
     demoCreateRes.status === 201 &&
     demoBatch?.demoMode === true &&
+    demoBatch?.lat === 26.912434 &&
+    demoBatch?.lng === 75.78727 &&
     demoBatch?.expiresAt - demoBatch?.createdAt === 90000;
   runner.record(
-    "2d. POST /batches demoMode sets 90000ms safety window",
+    "2d. POST /batches demoMode sets 90000ms safety window and stores coordinates",
     demoCreateOk,
-    `HTTP ${demoCreateRes.status}, deltaMs=${demoBatch ? demoBatch.expiresAt - demoBatch.createdAt : "n/a"}`
+    `HTTP ${demoCreateRes.status}, deltaMs=${demoBatch ? demoBatch.expiresAt - demoBatch.createdAt : "n/a"}, coords=(${demoBatch?.lat},${demoBatch?.lng})`
   );
 
   // =========================================================================
@@ -207,14 +251,16 @@ async function main() {
     }
   }
   const zeroPublicPins = publicBatches.every((b) => !("pickupCode" in b));
-  const foundInPublic = publicBatches.some((b) => b.batchId === batchId);
+  const publicCreated = publicBatches.find((b) => b.batchId === batchId);
+  const publicCoordsOk =
+    publicCreated?.lat === expectedLat && publicCreated?.lng === expectedLng;
   runner.record(
-    "3a. GET /batches default is sorted desc and omits pickupCode on every batch",
+    "3a. GET /batches default is sorted desc, preserves lat/lng, omits pickupCode",
     publicFeedRes.status === 200 &&
       strictlyDescending &&
       zeroPublicPins &&
-      foundInPublic,
-    `HTTP ${publicFeedRes.status}, count=${publicBatches.length}, sortedDesc=${strictlyDescending}, zeroPins=${zeroPublicPins}`
+      publicCoordsOk,
+    `HTTP ${publicFeedRes.status}, count=${publicBatches.length}, sortedDesc=${strictlyDescending}, zeroPins=${zeroPublicPins}, coords=(${publicCreated?.lat},${publicCreated?.lng})`
   );
 
   const falseHostRes = await pacedJson("GET", "/batches?includeHostFields=false");
@@ -388,11 +434,13 @@ async function main() {
     winnerBatch?.status === "CLAIMED" &&
     winnerBatch?.claimedBy === winner.volunteerId &&
     winnerBatch?.traysAvailable === 0 &&
+    winnerBatch?.lat === expectedLat &&
+    winnerBatch?.lng === expectedLng &&
     typeof winnerBatch?.claimedAt === "number" &&
     !("pickupCode" in winnerBatch);
 
   runner.record(
-    "4e. 10-way concurrent /claim (1x 200, 9x 409, no PIN leak)",
+    "4e. 10-way concurrent /claim (1x 200, 9x 409, keeps lat/lng, no PIN leak)",
     atomicClaimOk,
     `200=${winners.length}, 409=${conflicts.length}, other=${others.length}, winner=${winner?.volunteerId || "none"}`
   );
@@ -445,9 +493,11 @@ async function main() {
     cancelledBatch?.claimedAt === null &&
     cancelledBatch?.claimExpiresAt === null &&
     cancelledBatch?.traysAvailable === traysTotal &&
+    cancelledBatch?.lat === expectedLat &&
+    cancelledBatch?.lng === expectedLng &&
     !("pickupCode" in cancelledBatch);
   runner.record(
-    "4h. Claiming volunteer /cancel restores OPEN state and omits PIN (200)",
+    "4h. Claiming volunteer /cancel restores OPEN state, keeps lat/lng, omits PIN (200)",
     cancelOk,
     `HTTP ${validCancelRes.status}, status=${cancelledBatch?.status}, trays=${cancelledBatch?.traysAvailable}/${traysTotal}`
   );
@@ -499,10 +549,12 @@ async function main() {
   );
   const checkedInBatch = validCheckinRes.body?.batch;
   runner.record(
-    "4l. Right volunteer /checkin with valid PIN succeeds (200, CHECKED_IN)",
+    "4l. Right volunteer /checkin with valid PIN succeeds, keeps lat/lng (200, CHECKED_IN)",
     validCheckinRes.status === 200 &&
       checkedInBatch?.status === "CHECKED_IN" &&
       checkedInBatch?.claimExpiresAt === null &&
+      checkedInBatch?.lat === expectedLat &&
+      checkedInBatch?.lng === expectedLng &&
       typeof checkedInBatch?.checkedInAt === "number" &&
       !("pickupCode" in checkedInBatch),
     `HTTP ${validCheckinRes.status}, status=${checkedInBatch?.status}`
@@ -540,9 +592,11 @@ async function main() {
   );
   const deliveredBatch = deliverRes.body?.batch;
   runner.record(
-    "4n. Claiming volunteer /deliver succeeds and omits PIN (200, DELIVERED)",
+    "4n. Claiming volunteer /deliver succeeds, keeps lat/lng, omits PIN (200, DELIVERED)",
     deliverRes.status === 200 &&
       deliveredBatch?.status === "DELIVERED" &&
+      deliveredBatch?.lat === expectedLat &&
+      deliveredBatch?.lng === expectedLng &&
       typeof deliveredBatch?.deliveredAt === "number" &&
       !("pickupCode" in deliveredBatch),
     `HTTP ${deliverRes.status}, status=${deliveredBatch?.status}`

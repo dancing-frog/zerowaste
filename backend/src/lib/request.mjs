@@ -50,3 +50,32 @@ export function parseVolunteerAction(event) {
 
   return { batchId, volunteerId: data.volunteerId.trim(), data };
 }
+
+export function validateCoordinates(lat, lng) {
+  const errors = [];
+
+  if (typeof lat !== "number" || !Number.isFinite(lat)) {
+    errors.push("lat is required and must be a finite number");
+  } else if (lat < -90 || lat > 90) {
+    errors.push("lat must be between -90 and 90");
+  }
+
+  if (typeof lng !== "number" || !Number.isFinite(lng)) {
+    errors.push("lng is required and must be a finite number");
+  } else if (lng < -180 || lng > 180) {
+    errors.push("lng must be between -180 and 180");
+  }
+
+  if (errors.length > 0) {
+    return { errors };
+  }
+
+  const normalizedLat = Number(lat.toFixed(6)) || 0;
+  const normalizedLng = Number(lng.toFixed(6)) || 0;
+
+  if (normalizedLat === 0 && normalizedLng === 0) {
+    return { errors: ["Coordinates (0, 0) are not allowed"] };
+  }
+
+  return { lat: normalizedLat, lng: normalizedLng };
+}

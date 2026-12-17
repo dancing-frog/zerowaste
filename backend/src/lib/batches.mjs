@@ -6,6 +6,18 @@ export function historyEntry(event, at, actor, note) {
   return { event, at, actor, note };
 }
 
+export function buildMapsDirectionsUrl(lat, lng) {
+  if (
+    typeof lat !== "number" ||
+    !Number.isFinite(lat) ||
+    typeof lng !== "number" ||
+    !Number.isFinite(lng)
+  ) {
+    return null;
+  }
+  return `https://www.google.com/maps/dir/?api=1&destination=${lat}%2C${lng}`;
+}
+
 export async function getBatchConsistent(batchId) {
   const { Item } = await getDdb().send(
     new GetCommand({
@@ -35,6 +47,14 @@ export async function publishBatchAlert({
     `Food Summary: ${batch.foodSummary}`,
     `Trays Available: ${traysCount}`,
   ];
+
+  const mapsUrl = buildMapsDirectionsUrl(batch.lat, batch.lng);
+  if (mapsUrl) {
+    messageLines.push(
+      `Coordinates: ${batch.lat}, ${batch.lng}`,
+      `Navigate: ${mapsUrl}`
+    );
+  }
 
   if (expiryWindow) {
     messageLines.push(`Expiry Window: ${expiryWindow}`);

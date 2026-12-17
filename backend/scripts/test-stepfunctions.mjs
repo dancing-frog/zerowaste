@@ -31,6 +31,8 @@ async function main() {
     venueName: "StepFn Expiry Test Venue A",
     foodSummary: "12 trays dal tadka and jeera rice",
     location: "C-Scheme, Jaipur",
+    lat: 26.912434,
+    lng: 75.78727,
     traysTotal: 12,
     demoMode: true,
   });
@@ -59,6 +61,8 @@ async function main() {
     venueName: "StepFn No-Show Test Venue B",
     foodSummary: "10 trays paneer butter masala and naan",
     location: "Vaishali Nagar, Jaipur",
+    lat: 26.905612,
+    lng: 75.741289,
     traysTotal: batchBTrays,
     demoMode: true,
   });
@@ -114,6 +118,8 @@ async function main() {
     venueName: "StepFn Stale-Timer Race Venue C",
     foodSummary: "8 trays rajma chawal",
     location: "Raja Park, Jaipur",
+    lat: 26.898123,
+    lng: 75.829411,
     traysTotal: 8,
     demoMode: true,
   });
