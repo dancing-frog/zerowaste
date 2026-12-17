@@ -5,7 +5,7 @@ import {
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
-import { json, errorResponse } from "../lib/response.mjs";
+import { json, errorResponse, stripHostFields } from "../lib/response.mjs";
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sfn = new SFNClient({});
@@ -61,16 +61,25 @@ export const handler = async (event) => {
         TableName: process.env.TABLE_NAME,
         Key: { batchId },
         UpdateExpression:
-          "SET #s = :claimed, claimedBy = :volunteerId, claimedAt = :now, traysAvailable = :zero",
+          "SET #s = :claimed, claimedBy = :volunteerId, claimedAt = :now, traysAvailable = :zero, #h = list_append(if_not_exists(#h, :emptyList), :historyEntry)",
         ConditionExpression:
           "attribute_exists(batchId) AND #s = :open AND expiresAt > :now",
-        ExpressionAttributeNames: { "#s": "status" },
+        ExpressionAttributeNames: { "#s": "status", "#h": "history" },
         ExpressionAttributeValues: {
           ":open": "OPEN",
           ":claimed": "CLAIMED",
           ":volunteerId": volunteerId,
           ":now": now,
           ":zero": 0,
+          ":emptyList": [],
+          ":historyEntry": [
+            {
+              event: "CLAIMED",
+              at: now,
+              actor: volunteerId,
+              note: `Claimed by ${volunteerId}`,
+            },
+          ],
         },
         ReturnValues: "ALL_NEW",
       })
@@ -134,7 +143,10 @@ export const handler = async (event) => {
       console.error("NOSHOW_STATE_MACHINE_ARN is not configured");
     }
 
-    return json(200, { batch: finalBatch, noShowExecutionArn });
+    return json(200, {
+      batch: stripHostFields(finalBatch),
+      noShowExecutionArn,
+    });
   } catch (err) {
     if (err?.name !== "ConditionalCheckFailedException") {
       console.error(`Failed to claim batch ${batchId}:`, err);

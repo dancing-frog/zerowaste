@@ -18,6 +18,9 @@ Resources:
   ZeroWasteApi:
     Type: AWS::Serverless::HttpApi
     Properties:
+      DefaultRouteSettings:
+        ThrottlingRateLimit: 10
+        ThrottlingBurstLimit: 20
       CorsConfiguration:
         AllowOrigins:
           - "*"
@@ -40,9 +43,28 @@ Resources:
       AttributeDefinitions:
         - AttributeName: batchId
           AttributeType: S
+        - AttributeName: entityType
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: N
       KeySchema:
         - AttributeName: batchId
           KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: BatchesByCreatedAt
+          KeySchema:
+            - AttributeName: entityType
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+          ProvisionedThroughput:
+            ReadCapacityUnits: 5
+            WriteCapacityUnits: 5
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
 
   ZeroWasteAlertsTopic:
     Type: AWS::SNS::Topic
@@ -152,6 +174,43 @@ Resources:
           Properties:
             ApiId: !Ref ZeroWasteApi
             Path: /batches/{batchId}/deliver
+            Method: POST
+
+  CancelClaimFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/cancelClaim.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref FoodBatchesTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt ZeroWasteAlertsTopic.TopicName
+      Events:
+        CancelClaim:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ZeroWasteApi
+            Path: /batches/{batchId}/cancel
+            Method: POST
+
+  SubscribeAlertsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/subscribeAlerts.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - sns:Subscribe
+              Resource: !Ref ZeroWasteAlertsTopic
+      Events:
+        SubscribeAlerts:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ZeroWasteApi
+            Path: /alerts/subscribe
             Method: POST
 
   ReleaseNoShowFunction:

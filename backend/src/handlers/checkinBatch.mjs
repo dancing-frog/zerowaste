@@ -4,11 +4,11 @@ import {
   GetCommand,
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
-import { json, errorResponse } from "../lib/response.mjs";
+import { json, errorResponse, stripHostFields } from "../lib/response.mjs";
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 
-function parseVolunteerInput(event) {
+function parseCheckinInput(event) {
   const rawBatchId = event?.pathParameters?.batchId;
   const batchId = typeof rawBatchId === "string" ? rawBatchId.trim() : "";
   if (!batchId) {
@@ -41,12 +41,21 @@ function parseVolunteerInput(event) {
     return { error: "volunteerId is required and must be a non-empty string" };
   }
 
-  return { batchId, volunteerId: parsed.volunteerId.trim() };
+  if (typeof parsed.pickupCode !== "string") {
+    return { error: "pickupCode is required and must be a 4-digit string" };
+  }
+
+  const pickupCode = parsed.pickupCode.trim();
+  if (!/^\d{4}$/.test(pickupCode)) {
+    return { error: "pickupCode must be a 4-digit numeric PIN" };
+  }
+
+  return { batchId, volunteerId: parsed.volunteerId.trim(), pickupCode };
 }
 
 export const handler = async (event) => {
-  const { batchId, volunteerId, error: inputError } =
-    parseVolunteerInput(event);
+  const { batchId, volunteerId, pickupCode, error: inputError } =
+    parseCheckinInput(event);
   if (inputError) {
     return errorResponse(400, inputError);
   }
@@ -59,22 +68,32 @@ export const handler = async (event) => {
         TableName: process.env.TABLE_NAME,
         Key: { batchId },
         UpdateExpression:
-          "SET #s = :checkedIn, checkedInAt = :now, claimExpiresAt = :nullVal",
+          "SET #s = :checkedIn, checkedInAt = :now, claimExpiresAt = :nullVal, #h = list_append(if_not_exists(#h, :emptyList), :historyEntry)",
         ConditionExpression:
-          "attribute_exists(batchId) AND #s = :claimed AND claimedBy = :volunteerId AND expiresAt > :now",
-        ExpressionAttributeNames: { "#s": "status" },
+          "attribute_exists(batchId) AND #s = :claimed AND claimedBy = :volunteerId AND pickupCode = :pickupCode AND expiresAt > :now",
+        ExpressionAttributeNames: { "#s": "status", "#h": "history" },
         ExpressionAttributeValues: {
           ":claimed": "CLAIMED",
           ":checkedIn": "CHECKED_IN",
           ":volunteerId": volunteerId,
+          ":pickupCode": pickupCode,
           ":now": now,
           ":nullVal": null,
+          ":emptyList": [],
+          ":historyEntry": [
+            {
+              event: "CHECKED_IN",
+              at: now,
+              actor: volunteerId,
+              note: "Checked in at venue with pickup PIN",
+            },
+          ],
         },
         ReturnValues: "ALL_NEW",
       })
     );
 
-    return json(200, { batch: result.Attributes });
+    return json(200, { batch: stripHostFields(result.Attributes) });
   } catch (err) {
     if (err?.name !== "ConditionalCheckFailedException") {
       console.error(`Failed to check in batch ${batchId}:`, err);
@@ -96,9 +115,20 @@ export const handler = async (event) => {
 
       if (item.status === "CLAIMED" && item.claimedBy !== volunteerId) {
         return json(403, {
-          error: "Only the claiming volunteer can check in this batch",
+          error: "Batch is claimed by a different volunteer",
           currentStatus: item.status,
           claimedBy: item.claimedBy,
+        });
+      }
+
+      if (
+        item.status === "CLAIMED" &&
+        item.claimedBy === volunteerId &&
+        item.pickupCode !== pickupCode
+      ) {
+        return json(403, {
+          error: "Invalid venue pickup PIN",
+          currentStatus: item.status,
         });
       }
 

@@ -4,7 +4,7 @@ import {
   GetCommand,
   UpdateCommand,
 } from "@aws-sdk/lib-dynamodb";
-import { json, errorResponse } from "../lib/response.mjs";
+import { json, errorResponse, stripHostFields } from "../lib/response.mjs";
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 
@@ -58,21 +58,31 @@ export const handler = async (event) => {
       new UpdateCommand({
         TableName: process.env.TABLE_NAME,
         Key: { batchId },
-        UpdateExpression: "SET #s = :delivered, deliveredAt = :now",
+        UpdateExpression:
+          "SET #s = :delivered, deliveredAt = :now, #h = list_append(if_not_exists(#h, :emptyList), :historyEntry)",
         ConditionExpression:
           "attribute_exists(batchId) AND #s = :checkedIn AND claimedBy = :volunteerId",
-        ExpressionAttributeNames: { "#s": "status" },
+        ExpressionAttributeNames: { "#s": "status", "#h": "history" },
         ExpressionAttributeValues: {
           ":checkedIn": "CHECKED_IN",
           ":delivered": "DELIVERED",
           ":volunteerId": volunteerId,
           ":now": now,
+          ":emptyList": [],
+          ":historyEntry": [
+            {
+              event: "DELIVERED",
+              at: now,
+              actor: volunteerId,
+              note: `Delivered by ${volunteerId}`,
+            },
+          ],
         },
         ReturnValues: "ALL_NEW",
       })
     );
 
-    return json(200, { batch: result.Attributes });
+    return json(200, { batch: stripHostFields(result.Attributes) });
   } catch (err) {
     if (err?.name !== "ConditionalCheckFailedException") {
       console.error(`Failed to deliver batch ${batchId}:`, err);

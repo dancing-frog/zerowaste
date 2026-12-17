@@ -15,22 +15,33 @@ export const handler = async (event) => {
     };
   }
 
+  const now = Date.now();
+
   try {
     await ddb.send(
       new UpdateCommand({
         TableName: process.env.TABLE_NAME,
         Key: { batchId },
         UpdateExpression:
-          "SET #s = :expired, traysAvailable = :zero, claimExpiresAt = :nullVal",
+          "SET #s = :expired, traysAvailable = :zero, claimExpiresAt = :nullVal, #h = list_append(if_not_exists(#h, :emptyList), :historyEntry)",
         ConditionExpression:
           "attribute_exists(batchId) AND (#s = :open OR #s = :claimed)",
-        ExpressionAttributeNames: { "#s": "status" },
+        ExpressionAttributeNames: { "#s": "status", "#h": "history" },
         ExpressionAttributeValues: {
           ":expired": "EXPIRED",
           ":open": "OPEN",
           ":claimed": "CLAIMED",
           ":zero": 0,
           ":nullVal": null,
+          ":emptyList": [],
+          ":historyEntry": [
+            {
+              event: "EXPIRED",
+              at: now,
+              actor: "system",
+              note: "Expired after food safety window elapsed",
+            },
+          ],
         },
         ReturnValues: "ALL_NEW",
       })

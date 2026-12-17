@@ -51,7 +51,7 @@ async function requestJson(method, path, payload) {
 }
 
 async function fetchBatchMap() {
-  const res = await requestJson("GET", "/batches");
+  const res = await requestJson("GET", "/batches?limit=50");
   if (res.status !== 200 || !Array.isArray(res.body?.batches)) {
     throw new Error(
       `GET /batches failed with HTTP ${res.status}: ${JSON.stringify(res.body)}`
@@ -95,7 +95,7 @@ async function main() {
     throw new Error(`Batch A creation failed: ${JSON.stringify(createA.body)}`);
   }
 
-  // 2. Create Batch B (demoMode: true), claim as vol-noshow, wait 25s, assert auto-release
+  // 2. Create Batch B (demoMode: true), capture pickupCode, claim as vol-noshow
   const batchBCreatedLocal = Date.now();
   const batchBTrays = 10;
   const createB = await requestJson("POST", "/batches", {
@@ -107,16 +107,19 @@ async function main() {
   });
 
   const batchBId = createB.body?.batch?.batchId;
+  const batchBPin = createB.body?.batch?.pickupCode;
   const createBOk =
     createB.status === 201 &&
     typeof batchBId === "string" &&
+    typeof batchBPin === "string" &&
+    /^\d{4}$/.test(batchBPin) &&
     createB.body?.batch?.status === "OPEN" &&
     typeof createB.body?.expiryExecutionArn === "string";
 
   record(
-    "2. Create Batch B (demoMode: true)",
+    "2. Create Batch B (demoMode: true, capture pickupCode)",
     createBOk,
-    `HTTP ${createB.status}, batchId=${batchBId || "none"}, expiryExecutionArn=${createB.body?.expiryExecutionArn ? "started" : "missing"}`
+    `HTTP ${createB.status}, batchId=${batchBId || "none"}, pickupCode=${batchBPin || "missing"}`
   );
 
   if (!createBOk) {
@@ -151,20 +154,24 @@ async function main() {
 
   const mapAfterNoShow = await fetchBatchMap();
   const batchBAfterNoShow = mapAfterNoShow.get(batchBId);
+  const noShowHistoryEvents = Array.isArray(batchBAfterNoShow?.history)
+    ? batchBAfterNoShow.history.map((e) => e.event)
+    : [];
   const autoReleasedOk =
     batchBAfterNoShow?.status === "OPEN" &&
     batchBAfterNoShow?.claimedBy === null &&
     batchBAfterNoShow?.claimedAt === null &&
     batchBAfterNoShow?.claimExpiresAt === null &&
-    batchBAfterNoShow?.traysAvailable === batchBTrays;
+    batchBAfterNoShow?.traysAvailable === batchBTrays &&
+    noShowHistoryEvents.includes("AUTO_RELEASED_NOSHOW");
 
   record(
-    "4. Batch B auto-released back to OPEN after no-show",
+    "4. Batch B auto-released to OPEN with AUTO_RELEASED_NOSHOW history",
     autoReleasedOk,
-    `status=${batchBAfterNoShow?.status}, claimedBy=${batchBAfterNoShow?.claimedBy}, traysAvailable=${batchBAfterNoShow?.traysAvailable}/${batchBTrays}`
+    `status=${batchBAfterNoShow?.status}, traysAvailable=${batchBAfterNoShow?.traysAvailable}/${batchBTrays}, history=[${noShowHistoryEvents.join(" -> ")}]`
   );
 
-  // 3. Re-claim Batch B as vol-hero and check in; wait 25s and confirm it stays CHECKED_IN
+  // 3. Re-claim Batch B as vol-hero and check in with pickupCode; wait 25s
   const claimHero = await requestJson(
     "POST",
     `/batches/${encodeURIComponent(batchBId)}/claim`,
@@ -173,7 +180,7 @@ async function main() {
   const checkinHero = await requestJson(
     "POST",
     `/batches/${encodeURIComponent(batchBId)}/checkin`,
-    { volunteerId: "vol-hero" }
+    { volunteerId: "vol-hero", pickupCode: batchBPin }
   );
   const heroCheckinOk =
     claimHero.status === 200 &&
@@ -183,7 +190,7 @@ async function main() {
     checkinHero.body?.batch?.claimExpiresAt === null;
 
   record(
-    "5. Re-claim Batch B as vol-hero and check in",
+    "5. Re-claim Batch B as vol-hero and check in with pickupCode",
     heroCheckinOk,
     `claim HTTP ${claimHero.status}, checkin HTTP ${checkinHero.status}, status=${checkinHero.body?.batch?.status}`
   );
@@ -226,21 +233,30 @@ async function main() {
   const finalBatchA = finalMap.get(batchAId);
   const finalBatchB = finalMap.get(batchBId);
 
+  const batchAHistoryEvents = Array.isArray(finalBatchA?.history)
+    ? finalBatchA.history.map((e) => e.event)
+    : [];
   const batchAExpiredOk =
-    finalBatchA?.status === "EXPIRED" && finalBatchA?.traysAvailable === 0;
+    finalBatchA?.status === "EXPIRED" &&
+    finalBatchA?.traysAvailable === 0 &&
+    batchAHistoryEvents.includes("EXPIRED");
   record(
-    "7. Unclaimed Batch A transitioned to EXPIRED (traysAvailable=0)",
+    "7. Unclaimed Batch A transitioned to EXPIRED with EXPIRED history",
     batchAExpiredOk,
-    `status=${finalBatchA?.status}, traysAvailable=${finalBatchA?.traysAvailable}`
+    `status=${finalBatchA?.status}, traysAvailable=${finalBatchA?.traysAvailable}, history=[${batchAHistoryEvents.join(" -> ")}]`
   );
 
+  const batchBHistoryEvents = Array.isArray(finalBatchB?.history)
+    ? finalBatchB.history.map((e) => e.event)
+    : [];
   const batchBNotExpiredOk =
     finalBatchB?.status === "CHECKED_IN" &&
-    finalBatchB?.claimedBy === "vol-hero";
+    finalBatchB?.claimedBy === "vol-hero" &&
+    !batchBHistoryEvents.includes("EXPIRED");
   record(
     "8. Checked-in Batch B did NOT expire",
     batchBNotExpiredOk,
-    `status=${finalBatchB?.status}, claimedBy=${finalBatchB?.claimedBy}`
+    `status=${finalBatchB?.status}, claimedBy=${finalBatchB?.claimedBy}, history=[${batchBHistoryEvents.join(" -> ")}]`
   );
 
   console.log("------------------------------------------------------------");

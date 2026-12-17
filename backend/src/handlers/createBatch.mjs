@@ -102,15 +102,19 @@ export const handler = async (event) => {
   const expiresAt = value.demoMode
     ? createdAt + 90 * 1000
     : createdAt + value.safetyMinutes * 60 * 1000;
+  const pickupCode = crypto.randomInt(1000, 10000).toString();
+  const ttl = Math.floor(createdAt / 1000) + 7 * 24 * 60 * 60;
 
   const batch = {
     batchId: crypto.randomUUID(),
+    entityType: "BATCH",
     venueName: value.venueName,
     foodSummary: value.foodSummary,
     location: value.location,
     traysTotal: value.traysTotal,
     traysAvailable: value.traysTotal,
     status: "OPEN",
+    pickupCode,
     claimedBy: null,
     claimedAt: null,
     claimExpiresAt: null,
@@ -119,6 +123,15 @@ export const handler = async (event) => {
     demoMode: value.demoMode,
     createdAt,
     expiresAt,
+    ttl,
+    history: [
+      {
+        event: "CREATED",
+        at: createdAt,
+        actor: value.venueName,
+        note: `Posted ${value.traysTotal} trays`,
+      },
+    ],
   };
 
   try {

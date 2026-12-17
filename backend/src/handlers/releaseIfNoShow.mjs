@@ -26,10 +26,10 @@ export const handler = async (event) => {
         TableName: process.env.TABLE_NAME,
         Key: { batchId },
         UpdateExpression:
-          "SET #s = :open, claimedBy = :nullVal, claimedAt = :nullVal, claimExpiresAt = :nullVal, traysAvailable = :traysTotal",
+          "SET #s = :open, claimedBy = :nullVal, claimedAt = :nullVal, claimExpiresAt = :nullVal, traysAvailable = :traysTotal, #h = list_append(if_not_exists(#h, :emptyList), :historyEntry)",
         ConditionExpression:
           "attribute_exists(batchId) AND #s = :claimed AND claimedBy = :volunteerId AND claimedAt = :claimedAt AND expiresAt > :now",
-        ExpressionAttributeNames: { "#s": "status" },
+        ExpressionAttributeNames: { "#s": "status", "#h": "history" },
         ExpressionAttributeValues: {
           ":open": "OPEN",
           ":claimed": "CLAIMED",
@@ -38,6 +38,15 @@ export const handler = async (event) => {
           ":traysTotal": traysTotal,
           ":nullVal": null,
           ":now": now,
+          ":emptyList": [],
+          ":historyEntry": [
+            {
+              event: "AUTO_RELEASED_NOSHOW",
+              at: now,
+              actor: "system",
+              note: `Auto-released after check-in timeout for ${volunteerId}`,
+            },
+          ],
         },
         ReturnValues: "ALL_NEW",
       })
