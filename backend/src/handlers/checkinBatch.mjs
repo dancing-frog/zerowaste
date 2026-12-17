@@ -1,69 +1,32 @@
-import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import {
-  DynamoDBDocumentClient,
-  GetCommand,
-  UpdateCommand,
-} from "@aws-sdk/lib-dynamodb";
+import { UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { getDdb } from "../lib/clients.mjs";
 import { json, errorResponse, stripHostFields } from "../lib/response.mjs";
-
-const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
-
-function parseCheckinInput(event) {
-  const rawBatchId = event?.pathParameters?.batchId;
-  const batchId = typeof rawBatchId === "string" ? rawBatchId.trim() : "";
-  if (!batchId) {
-    return { error: "batchId path parameter is required" };
-  }
-
-  if (!event?.body) {
-    return { error: "Request body is required" };
-  }
-
-  const rawBody = event.isBase64Encoded
-    ? Buffer.from(event.body, "base64").toString("utf8")
-    : event.body;
-
-  let parsed;
-  try {
-    parsed = JSON.parse(rawBody);
-  } catch {
-    return { error: "Request body must be valid JSON" };
-  }
-
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { error: "Request body must be a JSON object" };
-  }
-
-  if (
-    typeof parsed.volunteerId !== "string" ||
-    parsed.volunteerId.trim().length === 0
-  ) {
-    return { error: "volunteerId is required and must be a non-empty string" };
-  }
-
-  if (typeof parsed.pickupCode !== "string") {
-    return { error: "pickupCode is required and must be a 4-digit string" };
-  }
-
-  const pickupCode = parsed.pickupCode.trim();
-  if (!/^\d{4}$/.test(pickupCode)) {
-    return { error: "pickupCode must be a 4-digit numeric PIN" };
-  }
-
-  return { batchId, volunteerId: parsed.volunteerId.trim(), pickupCode };
-}
+import { parseVolunteerAction } from "../lib/request.mjs";
+import { getBatchConsistent, historyEntry } from "../lib/batches.mjs";
 
 export const handler = async (event) => {
-  const { batchId, volunteerId, pickupCode, error: inputError } =
-    parseCheckinInput(event);
+  const { batchId, volunteerId, data, error: inputError } =
+    parseVolunteerAction(event);
   if (inputError) {
     return errorResponse(400, inputError);
+  }
+
+  if (typeof data.pickupCode !== "string") {
+    return errorResponse(
+      400,
+      "pickupCode is required and must be a 4-digit string"
+    );
+  }
+
+  const pickupCode = data.pickupCode.trim();
+  if (!/^\d{4}$/.test(pickupCode)) {
+    return errorResponse(400, "pickupCode must be a 4-digit numeric PIN");
   }
 
   const now = Date.now();
 
   try {
-    const result = await ddb.send(
+    const result = await getDdb().send(
       new UpdateCommand({
         TableName: process.env.TABLE_NAME,
         Key: { batchId },
@@ -81,12 +44,12 @@ export const handler = async (event) => {
           ":nullVal": null,
           ":emptyList": [],
           ":historyEntry": [
-            {
-              event: "CHECKED_IN",
-              at: now,
-              actor: volunteerId,
-              note: "Checked in at venue with pickup PIN",
-            },
+            historyEntry(
+              "CHECKED_IN",
+              now,
+              volunteerId,
+              "Checked in at venue with pickup PIN"
+            ),
           ],
         },
         ReturnValues: "ALL_NEW",
@@ -101,14 +64,7 @@ export const handler = async (event) => {
     }
 
     try {
-      const { Item: item } = await ddb.send(
-        new GetCommand({
-          TableName: process.env.TABLE_NAME,
-          Key: { batchId },
-          ConsistentRead: true,
-        })
-      );
-
+      const item = await getBatchConsistent(batchId);
       if (!item) {
         return errorResponse(404, "Batch not found");
       }

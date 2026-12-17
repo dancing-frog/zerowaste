@@ -1,33 +1,10 @@
 import crypto from "node:crypto";
-import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, PutCommand } from "@aws-sdk/lib-dynamodb";
-import { SNSClient, PublishCommand } from "@aws-sdk/client-sns";
-import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
+import { PutCommand } from "@aws-sdk/lib-dynamodb";
+import { StartExecutionCommand } from "@aws-sdk/client-sfn";
+import { getDdb, getSfn } from "../lib/clients.mjs";
 import { json, errorResponse } from "../lib/response.mjs";
-
-const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
-const sns = new SNSClient({});
-const sfn = new SFNClient({});
-
-function parseBody(event) {
-  if (!event?.body) {
-    return { error: "Request body is required" };
-  }
-
-  const rawBody = event.isBase64Encoded
-    ? Buffer.from(event.body, "base64").toString("utf8")
-    : event.body;
-
-  try {
-    const parsed = JSON.parse(rawBody);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { error: "Request body must be a JSON object" };
-    }
-    return { data: parsed };
-  } catch {
-    return { error: "Request body must be valid JSON" };
-  }
-}
+import { parseJsonBody } from "../lib/request.mjs";
+import { historyEntry, publishBatchAlert } from "../lib/batches.mjs";
 
 function validateInput(body) {
   const errors = [];
@@ -72,23 +49,20 @@ function validateInput(body) {
     return { errors };
   }
 
-  const demoMode = Boolean(body.demoMode ?? false);
-  const safetyMinutes = body.safetyMinutes ?? 90;
-
   return {
     value: {
       venueName: body.venueName.trim(),
       foodSummary: body.foodSummary.trim(),
       location: (body.location ?? "").trim(),
       traysTotal: body.traysTotal,
-      safetyMinutes,
-      demoMode,
+      safetyMinutes: body.safetyMinutes ?? 90,
+      demoMode: Boolean(body.demoMode ?? false),
     },
   };
 }
 
 export const handler = async (event) => {
-  const { data, error: parseError } = parseBody(event);
+  const { data, error: parseError } = parseJsonBody(event);
   if (parseError) {
     return errorResponse(400, parseError);
   }
@@ -125,17 +99,17 @@ export const handler = async (event) => {
     expiresAt,
     ttl,
     history: [
-      {
-        event: "CREATED",
-        at: createdAt,
-        actor: value.venueName,
-        note: `Posted ${value.traysTotal} trays`,
-      },
+      historyEntry(
+        "CREATED",
+        createdAt,
+        value.venueName,
+        `Posted ${value.traysTotal} trays`
+      ),
     ],
   };
 
   try {
-    await ddb.send(
+    await getDdb().send(
       new PutCommand({
         TableName: process.env.TABLE_NAME,
         Item: batch,
@@ -146,40 +120,16 @@ export const handler = async (event) => {
     return errorResponse(500, "Failed to create batch");
   }
 
-  const expiryWindow = value.demoMode
-    ? "90 seconds (Demo Mode)"
-    : `${value.safetyMinutes} minutes`;
   const trayLabel = value.traysTotal === 1 ? "tray" : "trays";
-  const subject = `ZeroWaste Pickup Alert: ${value.venueName} (${value.traysTotal} ${trayLabel})`
-    .replace(/[\r\n]+/g, " ")
-    .slice(0, 100);
-
-  const messageLines = [
-    "New food rescue batch available for pickup.",
-    "",
-    `Venue: ${batch.venueName}`,
-    `Location: ${batch.location || "Not specified"}`,
-    `Food Summary: ${batch.foodSummary}`,
-    `Trays Available: ${batch.traysTotal}`,
-    `Expiry Window: ${expiryWindow}`,
-    `Expires At (UTC): ${new Date(batch.expiresAt).toISOString()}`,
-    `Batch ID: ${batch.batchId}`,
-  ];
-
-  try {
-    await sns.send(
-      new PublishCommand({
-        TopicArn: process.env.ALERTS_TOPIC_ARN,
-        Subject: subject,
-        Message: messageLines.join("\n"),
-      })
-    );
-  } catch (err) {
-    console.error(
-      `Failed to publish SNS alert for batch ${batch.batchId}:`,
-      err
-    );
-  }
+  await publishBatchAlert({
+    batch,
+    subject: `ZeroWaste Pickup Alert: ${value.venueName} (${value.traysTotal} ${trayLabel})`,
+    intro: "New food rescue batch available for pickup.",
+    expiryWindow: value.demoMode
+      ? "90 seconds (Demo Mode)"
+      : `${value.safetyMinutes} minutes`,
+    logContext: "new batch",
+  });
 
   const waitSeconds = batch.demoMode
     ? 90
@@ -188,7 +138,7 @@ export const handler = async (event) => {
   let expiryExecutionArn = null;
   if (process.env.EXPIRY_STATE_MACHINE_ARN) {
     try {
-      const exec = await sfn.send(
+      const exec = await getSfn().send(
         new StartExecutionCommand({
           stateMachineArn: process.env.EXPIRY_STATE_MACHINE_ARN,
           input: JSON.stringify({

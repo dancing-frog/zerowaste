@@ -1,52 +1,12 @@
-import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import {
-  DynamoDBDocumentClient,
-  GetCommand,
-  UpdateCommand,
-} from "@aws-sdk/lib-dynamodb";
+import { UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { getDdb } from "../lib/clients.mjs";
 import { json, errorResponse, stripHostFields } from "../lib/response.mjs";
-
-const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
-
-function parseVolunteerInput(event) {
-  const rawBatchId = event?.pathParameters?.batchId;
-  const batchId = typeof rawBatchId === "string" ? rawBatchId.trim() : "";
-  if (!batchId) {
-    return { error: "batchId path parameter is required" };
-  }
-
-  if (!event?.body) {
-    return { error: "Request body is required" };
-  }
-
-  const rawBody = event.isBase64Encoded
-    ? Buffer.from(event.body, "base64").toString("utf8")
-    : event.body;
-
-  let parsed;
-  try {
-    parsed = JSON.parse(rawBody);
-  } catch {
-    return { error: "Request body must be valid JSON" };
-  }
-
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { error: "Request body must be a JSON object" };
-  }
-
-  if (
-    typeof parsed.volunteerId !== "string" ||
-    parsed.volunteerId.trim().length === 0
-  ) {
-    return { error: "volunteerId is required and must be a non-empty string" };
-  }
-
-  return { batchId, volunteerId: parsed.volunteerId.trim() };
-}
+import { parseVolunteerAction } from "../lib/request.mjs";
+import { getBatchConsistent, historyEntry } from "../lib/batches.mjs";
 
 export const handler = async (event) => {
   const { batchId, volunteerId, error: inputError } =
-    parseVolunteerInput(event);
+    parseVolunteerAction(event);
   if (inputError) {
     return errorResponse(400, inputError);
   }
@@ -54,7 +14,7 @@ export const handler = async (event) => {
   const now = Date.now();
 
   try {
-    const result = await ddb.send(
+    const result = await getDdb().send(
       new UpdateCommand({
         TableName: process.env.TABLE_NAME,
         Key: { batchId },
@@ -70,12 +30,12 @@ export const handler = async (event) => {
           ":now": now,
           ":emptyList": [],
           ":historyEntry": [
-            {
-              event: "DELIVERED",
-              at: now,
-              actor: volunteerId,
-              note: `Delivered by ${volunteerId}`,
-            },
+            historyEntry(
+              "DELIVERED",
+              now,
+              volunteerId,
+              `Delivered by ${volunteerId}`
+            ),
           ],
         },
         ReturnValues: "ALL_NEW",
@@ -90,14 +50,7 @@ export const handler = async (event) => {
     }
 
     try {
-      const { Item: item } = await ddb.send(
-        new GetCommand({
-          TableName: process.env.TABLE_NAME,
-          Key: { batchId },
-          ConsistentRead: true,
-        })
-      );
-
+      const item = await getBatchConsistent(batchId);
       if (!item) {
         return errorResponse(404, "Batch not found");
       }

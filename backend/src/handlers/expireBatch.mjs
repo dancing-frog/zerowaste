@@ -1,7 +1,6 @@
-import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, UpdateCommand } from "@aws-sdk/lib-dynamodb";
-
-const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+import { UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { getDdb } from "../lib/clients.mjs";
+import { historyEntry } from "../lib/batches.mjs";
 
 export const handler = async (event) => {
   const { batchId } = event || {};
@@ -18,7 +17,7 @@ export const handler = async (event) => {
   const now = Date.now();
 
   try {
-    await ddb.send(
+    await getDdb().send(
       new UpdateCommand({
         TableName: process.env.TABLE_NAME,
         Key: { batchId },
@@ -35,12 +34,12 @@ export const handler = async (event) => {
           ":nullVal": null,
           ":emptyList": [],
           ":historyEntry": [
-            {
-              event: "EXPIRED",
-              at: now,
-              actor: "system",
-              note: "Expired after food safety window elapsed",
-            },
+            historyEntry(
+              "EXPIRED",
+              now,
+              "system",
+              "Expired after food safety window elapsed"
+            ),
           ],
         },
         ReturnValues: "ALL_NEW",

@@ -1,14 +1,16 @@
-import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, UpdateCommand } from "@aws-sdk/lib-dynamodb";
-import { SNSClient, PublishCommand } from "@aws-sdk/client-sns";
-
-const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
-const sns = new SNSClient({});
+import { UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { getDdb } from "../lib/clients.mjs";
+import { historyEntry, publishBatchAlert } from "../lib/batches.mjs";
 
 export const handler = async (event) => {
   const { batchId, volunteerId, claimedAt, traysTotal } = event || {};
 
-  if (!batchId || !volunteerId || typeof claimedAt !== "number") {
+  if (
+    !batchId ||
+    !volunteerId ||
+    typeof claimedAt !== "number" ||
+    typeof traysTotal !== "number"
+  ) {
     console.error("Invalid releaseIfNoShow event payload:", event);
     return {
       released: false,
@@ -18,10 +20,10 @@ export const handler = async (event) => {
   }
 
   const now = Date.now();
-
   let releasedBatch;
+
   try {
-    const result = await ddb.send(
+    const result = await getDdb().send(
       new UpdateCommand({
         TableName: process.env.TABLE_NAME,
         Key: { batchId },
@@ -40,12 +42,12 @@ export const handler = async (event) => {
           ":now": now,
           ":emptyList": [],
           ":historyEntry": [
-            {
-              event: "AUTO_RELEASED_NOSHOW",
-              at: now,
-              actor: "system",
-              note: `Auto-released after check-in timeout for ${volunteerId}`,
-            },
+            historyEntry(
+              "AUTO_RELEASED_NOSHOW",
+              now,
+              "system",
+              `Auto-released after check-in timeout for ${volunteerId}`
+            ),
           ],
         },
         ReturnValues: "ALL_NEW",
@@ -68,35 +70,13 @@ export const handler = async (event) => {
 
   const traysAvailable = releasedBatch.traysAvailable ?? traysTotal;
   const trayLabel = traysAvailable === 1 ? "tray" : "trays";
-  const subject = `ZeroWaste Re-Alert: ${releasedBatch.venueName} available again (${traysAvailable} ${trayLabel})`
-    .replace(/[\r\n]+/g, " ")
-    .slice(0, 100);
-
-  const messageLines = [
-    "A previously claimed food rescue batch was auto-released due to a check-in no-show and is available for pickup again.",
-    "",
-    `Venue: ${releasedBatch.venueName}`,
-    `Location: ${releasedBatch.location || "Not specified"}`,
-    `Food Summary: ${releasedBatch.foodSummary}`,
-    `Trays Available: ${traysAvailable}`,
-    `Expires At (UTC): ${new Date(releasedBatch.expiresAt).toISOString()}`,
-    `Batch ID: ${batchId}`,
-  ];
-
-  try {
-    await sns.send(
-      new PublishCommand({
-        TopicArn: process.env.ALERTS_TOPIC_ARN,
-        Subject: subject,
-        Message: messageLines.join("\n"),
-      })
-    );
-  } catch (snsErr) {
-    console.error(
-      `Failed to publish SNS re-alert for released batch ${batchId}:`,
-      snsErr
-    );
-  }
+  await publishBatchAlert({
+    batch: releasedBatch,
+    subject: `ZeroWaste Re-Alert: ${releasedBatch.venueName} available again (${traysAvailable} ${trayLabel})`,
+    intro:
+      "A previously claimed food rescue batch was auto-released due to a check-in no-show and is available for pickup again.",
+    logContext: "no-show auto-release re-alert",
+  });
 
   return { released: true, batchId };
 };

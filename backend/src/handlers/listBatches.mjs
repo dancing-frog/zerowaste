@@ -1,8 +1,6 @@
-import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, QueryCommand } from "@aws-sdk/lib-dynamodb";
+import { QueryCommand } from "@aws-sdk/lib-dynamodb";
+import { getDdb } from "../lib/clients.mjs";
 import { json, errorResponse, stripHostFields } from "../lib/response.mjs";
-
-const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 
 function parseLimit(rawLimit) {
   if (rawLimit === undefined || rawLimit === "") {
@@ -33,7 +31,7 @@ export const handler = async (event) => {
 
     do {
       const remaining = limit - batches.length;
-      const response = await ddb.send(
+      const response = await getDdb().send(
         new QueryCommand({
           TableName: process.env.TABLE_NAME,
           IndexName: "BatchesByCreatedAt",
@@ -52,13 +50,9 @@ export const handler = async (event) => {
       exclusiveStartKey = response.LastEvaluatedKey;
     } while (exclusiveStartKey && batches.length < limit);
 
-    const formattedBatches = includeHostFields
-      ? batches
-      : batches.map(stripHostFields);
-
     return json(200, {
       serverTime: Date.now(),
-      batches: formattedBatches,
+      batches: includeHostFields ? batches : batches.map(stripHostFields),
     });
   } catch (err) {
     console.error("Failed to query batches from DynamoDB:", err);
