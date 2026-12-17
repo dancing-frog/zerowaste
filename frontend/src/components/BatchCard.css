@@ -1,0 +1,315 @@
+.batch-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-stone);
+  border-radius: var(--radius-lg);
+  padding: 18px;
+  box-shadow: var(--shadow-xs);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.batch-card:hover {
+  border-color: var(--border-strong);
+}
+
+.batch-card--selected {
+  border-color: var(--terracotta);
+  box-shadow: 0 0 0 3px var(--terracotta-soft), var(--shadow-sm);
+}
+
+.batch-card--EXPIRED {
+  background-color: var(--bg-subtle);
+  opacity: 0.86;
+}
+
+.batch-card__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.batch-card__title-group {
+  min-width: 0;
+  flex: 1;
+}
+
+.batch-card__venue {
+  font-size: 16.5px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  line-height: 1.25;
+  margin-bottom: 4px;
+}
+
+.batch-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+
+.batch-card__distance {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background-color: var(--royal-soft);
+  color: var(--royal);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.batch-card__badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.batch-card__summary-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.batch-card__food {
+  font-size: 14.5px;
+  color: var(--ink-primary);
+  font-weight: 500;
+}
+
+.batch-card__trays {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  padding: 3px 9px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-stone);
+  white-space: nowrap;
+}
+
+/* Timers */
+.batch-timers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.timer-block {
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-stone);
+}
+
+.timer-block--urgent {
+  background-color: var(--amber-soft);
+  border-color: var(--amber-border);
+}
+
+.timer-block--critical {
+  background-color: var(--crimson-soft);
+  border-color: var(--crimson-border);
+}
+
+.timer-block__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12.5px;
+}
+
+.timer-block__label {
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.timer-block--urgent .timer-block__label {
+  color: var(--amber);
+}
+
+.timer-block--critical .timer-block__label {
+  color: var(--crimson);
+}
+
+.timer-block__value {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.timer-block--critical .timer-block__value {
+  color: var(--crimson);
+}
+
+.timer-bar {
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background-color: var(--border-stone);
+  overflow: hidden;
+}
+
+.timer-bar__fill {
+  height: 100%;
+  width: 100%;
+  transform-origin: left center;
+  border-radius: var(--radius-pill);
+  background-color: var(--emerald);
+  transition: transform 900ms linear;
+}
+
+.timer-bar__fill--urgent {
+  background-color: var(--amber);
+}
+
+.timer-bar__fill--critical {
+  background-color: var(--crimson);
+}
+
+/* Action Bar */
+.batch-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pin-checkin-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: 1;
+}
+
+.pin-input {
+  width: 112px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-surface);
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  text-align: center;
+  color: var(--ink-primary);
+}
+
+.pin-input:focus {
+  outline: none;
+  border-color: var(--emerald);
+  box-shadow: 0 0 0 3px var(--emerald-soft);
+}
+
+.batch-notice {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.batch-notice--claimed {
+  background-color: var(--royal-soft);
+  border: 1px solid var(--royal-border);
+  color: var(--royal);
+}
+
+.batch-notice--transit {
+  background-color: var(--teal-soft);
+  border: 1px solid var(--teal-border);
+  color: var(--teal);
+}
+
+.batch-notice--delivered {
+  background-color: var(--emerald-soft);
+  border: 1px solid var(--emerald-border);
+  color: var(--emerald);
+}
+
+.batch-notice--expired {
+  background-color: var(--expired-soft);
+  border: 1px solid var(--expired-border);
+  color: var(--expired-ink);
+}
+
+/* Audit Trail Accordion */
+.audit-section {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-stone);
+}
+
+.audit-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 2px;
+  border: none;
+  background-color: transparent;
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.audit-toggle:hover {
+  color: var(--ink-primary);
+}
+
+.audit-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.audit-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-subtle);
+}
+
+.audit-item__event {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.audit-item__note {
+  color: var(--ink-secondary);
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.audit-item__time {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}

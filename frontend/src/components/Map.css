@@ -1,0 +1,246 @@
+.map-shell {
+  position: relative;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  border: 1px solid var(--border-stone);
+  background-color: var(--bg-subtle);
+  box-shadow: var(--shadow-xs);
+}
+
+.map-canvas {
+  width: 100%;
+  height: 100%;
+  min-height: 520px;
+  z-index: 1;
+}
+
+.map-canvas--picker {
+  min-height: 270px;
+  height: 270px;
+}
+
+.map-toolbar {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 500;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.map-legend {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 500;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 11px;
+  border-radius: var(--radius-md);
+  background-color: rgba(255, 255, 255, 0.94);
+  border: 1px solid var(--border-stone);
+  box-shadow: var(--shadow-xs);
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+
+.map-legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+
+.map-legend__swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+
+.map-legend__swatch--OPEN {
+  background-color: var(--amber);
+}
+
+.map-legend__swatch--CLAIMED {
+  background-color: var(--royal);
+}
+
+.map-legend__swatch--CHECKED_IN {
+  background-color: var(--teal);
+}
+
+.map-legend__swatch--DELIVERED {
+  background-color: var(--emerald);
+}
+
+.map-legend__swatch--EXPIRED {
+  background-color: var(--expired-ink);
+}
+
+.map-error {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 56px;
+  z-index: 520;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background-color: var(--crimson-soft);
+  border: 1px solid var(--crimson-border);
+  color: var(--crimson);
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+/* Custom Leaflet divIcon Markers */
+.zw-pin-wrapper {
+  background: transparent;
+  border: none;
+}
+
+.zw-pin {
+  width: 28px;
+  height: 28px;
+  border-radius: 50% 50% 50% 0;
+  transform: rotate(-45deg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2.5px solid var(--bg-surface);
+  box-shadow: 0 3px 10px rgba(28, 25, 23, 0.28);
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+
+.zw-pin__inner {
+  transform: rotate(45deg);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--bg-surface);
+  line-height: 1;
+}
+
+.zw-pin--OPEN {
+  background-color: var(--amber);
+}
+
+.zw-pin--CLAIMED {
+  background-color: var(--royal);
+}
+
+.zw-pin--CHECKED_IN {
+  background-color: var(--teal);
+}
+
+.zw-pin--DELIVERED {
+  background-color: var(--emerald);
+}
+
+.zw-pin--EXPIRED {
+  background-color: var(--expired-ink);
+}
+
+.zw-pin--selected {
+  transform: rotate(-45deg) scale(1.22);
+  box-shadow: 0 0 0 4px rgba(217, 93, 57, 0.28), 0 6px 16px rgba(28, 25, 23, 0.34);
+}
+
+.zw-picker-pin {
+  width: 30px;
+  height: 30px;
+  border-radius: 50% 50% 50% 0;
+  transform: rotate(-45deg);
+  background-color: var(--terracotta);
+  border: 3px solid var(--bg-surface);
+  box-shadow: 0 4px 12px rgba(217, 93, 57, 0.42);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.zw-picker-pin::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--bg-surface);
+}
+
+.zw-user-wrapper {
+  background: transparent;
+  border: none;
+}
+
+.zw-user-dot {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.zw-user-dot__pulse {
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  background-color: rgba(37, 99, 235, 0.28);
+  animation: zw-radar 1.9s ease-out infinite;
+}
+
+.zw-user-dot__core {
+  position: relative;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background-color: var(--royal);
+  border: 2.5px solid var(--bg-surface);
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.45);
+}
+
+@keyframes zw-radar {
+  0% {
+    transform: scale(0.7);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+
+.picker-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  background-color: var(--bg-subtle);
+  border-top: 1px solid var(--border-stone);
+  font-size: 12.5px;
+  flex-wrap: wrap;
+}
+
+.picker-coords {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.picker-coords--empty {
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+
+@media (max-width: 960px) {
+  .map-canvas {
+    min-height: 360px;
+    height: 360px;
+  }
+}
