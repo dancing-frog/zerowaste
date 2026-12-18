@@ -60,8 +60,13 @@ export default function App() {
     setRoute(target);
   }, []);
 
-  const handleEnterApp = useCallback(() => {
-    if (ENABLE_DEMO_TOOLS) setDemoActive(true);
+  const handleEnterApp = useCallback((initialTab = "volunteer") => {
+    if (ENABLE_DEMO_TOOLS) {
+      setDemoActive(true);
+      setActiveTab(initialTab === "host" ? "host" : "volunteer");
+    } else {
+      setActiveTab("volunteer");
+    }
     navigate("/app");
   }, [navigate]);
 

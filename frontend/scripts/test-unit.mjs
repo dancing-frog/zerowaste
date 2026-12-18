@@ -5,7 +5,9 @@ import {
   buildMapsDirectionsUrl,
   computeClockOffset,
   computeDispatchStats,
+  computeLandingImpact,
   computeRemainingRatio,
+  estimateEventWaste,
   filterAndSortBatches,
   formatClaimDishes,
   formatCountdown,
@@ -195,5 +197,26 @@ describe("frontend batch, stats, sorting, urgency, and host form utilities", () 
     assert.equal(resolveAppRoute("/app/sub"), "/app");
     assert.equal(resolveAppRoute("/unknown"), "/");
     assert.equal(resolveAppRoute(null), "/");
+  });
+
+  it("computes landing impact stats from live batches and estimates event waste", () => {
+    const impact = computeLandingImpact([
+      { batchId: "1", status: BATCH_STATUS.OPEN, expired: false, traysTotal: 16, traysAvailable: 12, traysDelivered: 0, traysCheckedIn: 4 },
+      { batchId: "2", status: BATCH_STATUS.DELIVERED, expired: false, traysTotal: 10, traysAvailable: 0, traysDelivered: 10, traysCheckedIn: 0 },
+      { batchId: "3", status: BATCH_STATUS.EXPIRED, expired: true, traysTotal: 8, traysAvailable: 0, traysDelivered: 0, traysCheckedIn: 0 },
+      { batchId: "4", status: BATCH_STATUS.PARTIALLY_DELIVERED, expired: true, traysTotal: 16, traysAvailable: 0, traysDelivered: 11, traysCheckedIn: 0 },
+    ]);
+    assert.equal(impact.traysRescued, 21);
+    assert.equal(impact.traysExpired, 13);
+    assert.equal(impact.traysOpen, 12);
+    assert.equal(impact.estimatedMealsGiven, 315);
+    assert.equal(impact.estimatedMealsLost, 195);
+    assert.equal(impact.openBatch.batchId, "1");
+
+    const est = estimateEventWaste({ eventType: "wedding", guests: 300 });
+    assert.equal(est.surplusMeals, 45);
+    assert.equal(est.surplusTrays, 3);
+    assert.equal(est.co2Kg, 39);
+    assert.equal(estimateEventWaste({ eventType: "corporate", guests: 100 }).surplusMeals, 12);
   });
 });

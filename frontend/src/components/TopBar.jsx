@@ -6,17 +6,10 @@ const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function BrandMark() {
   return (
-    <>
-      <svg className="brand__mark" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-        <rect width="36" height="36" rx="10" fill="var(--emerald)" />
-        <path d="M11 23.5C11 16.5 16.2 11 24.5 10.5C24 18.8 18.5 24 11.5 24L11 23.5Z" fill="var(--bg-page)" />
-        <path d="M10.5 25.5L19.5 16.5" stroke="var(--terracotta)" strokeWidth="2.4" strokeLinecap="round" />
-      </svg>
-      <div className="brand__text">
-        <span className="brand__name">ZeroWaste</span>
-        <span className="brand__sub">Winter Food Rescue</span>
-      </div>
-    </>
+    <div className="brand__text">
+      <span className="brand__name">ZeroWaste</span>
+      <span className="brand__sub">Food Rescue</span>
+    </div>
   );
 }
 

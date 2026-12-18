@@ -47,6 +47,15 @@ export const MAX_DISH_NAME_LEN = 80;
 export const MAX_TRAYS = 500;
 export const DEFAULT_SAFETY_MINUTES = 90;
 export const PIN_LEN = 4;
+export const AVG_MEALS_PER_TRAY = 15;
+
+export const EVENT_SURPLUS_RATES = Object.freeze({
+  wedding: 0.15,
+  corporate: 0.12,
+  private: 0.1,
+});
+const KG_FOOD_PER_MEAL = 0.35;
+const CO2_KG_PER_KG_FOOD = 2.5;
 
 const EARTH_RADIUS_KM = 6371;
 const toRad = (deg) => (deg * Math.PI) / 180;
@@ -159,6 +168,48 @@ export function getSafetyUrgency(ms, demoMode) {
 
 export const isClaimTimerCritical = (ms, demoMode) =>
   ms != null && ms <= (demoMode ? 10 * MS_PER_SECOND : 3 * MS_PER_MINUTE);
+
+export function computeLandingImpact(batches) {
+  let traysRescued = 0;
+  let traysExpired = 0;
+  let traysOpen = 0;
+  let openBatch = null;
+
+  for (const b of batches) {
+    const delivered = Number(b.traysDelivered || 0);
+    const checkedIn = Number(b.traysCheckedIn || 0);
+    const total = Number(b.traysTotal || 0);
+    const avail = Number(b.traysAvailable || 0);
+
+    traysRescued += delivered;
+    if (b.expired || b.status === BATCH_STATUS.EXPIRED || b.status === BATCH_STATUS.PARTIALLY_DELIVERED) {
+      traysExpired += Math.max(0, total - delivered - checkedIn);
+    } else if (avail > 0) {
+      traysOpen += avail;
+      if (!openBatch && isPickableBatch(b)) openBatch = b;
+    }
+  }
+
+  return {
+    totalBatches: batches.length,
+    traysRescued,
+    traysExpired,
+    traysOpen,
+    estimatedMealsGiven: traysRescued * AVG_MEALS_PER_TRAY,
+    estimatedMealsLost: traysExpired * AVG_MEALS_PER_TRAY,
+    openBatch,
+    recentBatches: batches.slice(0, 3),
+  };
+}
+
+export function estimateEventWaste({ eventType = "wedding", guests = 300 } = {}) {
+  const safeGuests = Math.max(20, Math.min(2000, Math.round(Number(guests) || 0)));
+  const surplusRate = EVENT_SURPLUS_RATES[eventType] ?? EVENT_SURPLUS_RATES.wedding;
+  const surplusMeals = Math.max(1, Math.round(safeGuests * surplusRate));
+  const surplusTrays = Math.max(1, Math.ceil(surplusMeals / AVG_MEALS_PER_TRAY));
+  const co2Kg = Math.round(surplusMeals * KG_FOOD_PER_MEAL * CO2_KG_PER_KG_FOOD);
+  return { surplusRate, surplusMeals, surplusTrays, co2Kg };
+}
 
 export function computeDispatchStats(batches) {
   let openNow = 0;
