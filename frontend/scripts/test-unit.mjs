@@ -20,6 +20,7 @@ import {
   isExpiringCandidate,
   isPickableBatch,
   pluralizeTrays,
+  resolveAppRoute,
   roundCoord,
   shortArnId,
   validateHostItemRows,
@@ -189,5 +190,10 @@ describe("frontend batch, stats, sorting, urgency, and host form utilities", () 
     assert.equal(shortArnId("arn:aws:states:ap-southeast-2:123456789012:execution:Expiry:abc123456789012345"), "...23456789012345");
     assert.equal(shortArnId("arn:aws:states:ap-southeast-2:123:execution:X:shortId"), "shortId");
     assert.equal(shortArnId(null), null);
+    assert.equal(resolveAppRoute("/"), "/");
+    assert.equal(resolveAppRoute("/app"), "/app");
+    assert.equal(resolveAppRoute("/app/sub"), "/app");
+    assert.equal(resolveAppRoute("/unknown"), "/");
+    assert.equal(resolveAppRoute(null), "/");
   });
 });

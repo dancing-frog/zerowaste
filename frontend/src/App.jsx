@@ -1,15 +1,17 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { cancelClaim, checkinBatch, claimBatch, createBatch, deliverBatch, fetchBatches } from "./api.js";
+import LandingPage from "./components/LandingPage.jsx";
 import TopBar from "./components/TopBar.jsx";
 import VolunteerDispatch from "./components/VolunteerDispatch.jsx";
 import HostPortal from "./components/HostPortal.jsx";
 import ToastStack from "./components/ToastStack.jsx";
-import { computeClockOffset, MS_PER_SECOND } from "./utils/core.js";
+import { computeClockOffset, MS_PER_SECOND, resolveAppRoute } from "./utils/core.js";
 
 const ENABLE_DEMO_TOOLS = import.meta.env.VITE_ENABLE_DEMO_TOOLS === "true";
 const POLL_MS = 5000;
-const VOLUNTEER_KEY = "zerowaste:volunteerId";
+const VOLUNTEER_KEY = "zerowaste_volunteer_id";
 
+const DemoControlBar = ENABLE_DEMO_TOOLS ? lazy(() => import("./demo/DemoControlBar.jsx")) : null;
 const ConcurrencyArena = ENABLE_DEMO_TOOLS ? lazy(() => import("./demo/ConcurrencyArena.jsx")) : null;
 const AwsProofDrawer = ENABLE_DEMO_TOOLS ? lazy(() => import("./demo/AwsProofDrawer.jsx")) : null;
 
@@ -22,7 +24,9 @@ function readInitialVolunteerId() {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState("dispatch");
+  const [route, setRoute] = useState(() => resolveAppRoute(window.location.pathname));
+  const [demoActive, setDemoActive] = useState(ENABLE_DEMO_TOOLS);
+  const [activeTab, setActiveTab] = useState("volunteer");
   const [volunteerId, setVolunteerId] = useState(readInitialVolunteerId);
   const [batches, setBatches] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -37,19 +41,38 @@ export default function App() {
 
   const toastSeq = useRef(0);
   const includeHostRef = useRef(false);
+  const isAppRoute = route === "/app";
+  const showDemoUi = ENABLE_DEMO_TOOLS && demoActive;
   const includeHostFields = activeTab === "host";
   const nowMs = localNowMs + clockOffsetMs;
 
   useEffect(() => { includeHostRef.current = includeHostFields; }, [includeHostFields]);
 
-  const tabs = useMemo(() => {
-    const list = [
-      { id: "dispatch", label: "Volunteer Dispatch" },
-      { id: "host", label: "Host Portal" },
-    ];
-    if (ENABLE_DEMO_TOOLS) list.push({ id: "arena", label: "Concurrency Arena" });
-    return list;
+  useEffect(() => {
+    const onPopState = () => setRoute(resolveAppRoute(window.location.pathname));
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
   }, []);
+
+  const navigate = useCallback((nextPath) => {
+    const target = resolveAppRoute(nextPath);
+    if (window.location.pathname !== target) window.history.pushState({}, "", target);
+    setRoute(target);
+  }, []);
+
+  const handleEnterApp = useCallback(() => {
+    if (ENABLE_DEMO_TOOLS) setDemoActive(true);
+    navigate("/app");
+  }, [navigate]);
+
+  const handleToggleDemo = useCallback(() => {
+    if (demoActive) {
+      setDemoActive(false);
+      setActiveTab("volunteer");
+    } else {
+      setDemoActive(true);
+    }
+  }, [demoActive]);
 
   useEffect(() => {
     if (!ENABLE_DEMO_TOOLS) return undefined;
@@ -61,9 +84,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!isAppRoute) return undefined;
     const id = window.setInterval(() => setLocalNowMs(Date.now()), MS_PER_SECOND);
     return () => window.clearInterval(id);
-  }, []);
+  }, [isAppRoute]);
 
   const dismissToast = useCallback((id) => setToasts((p) => p.filter((t) => t.id !== id)), []);
   const pushToast = useCallback((toast) => {
@@ -95,6 +119,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!isAppRoute) return undefined;
     const initTimer = window.setTimeout(() => refreshBatches({ includeHostFields }), 0);
     const pollId = window.setInterval(() => { if (!document.hidden) refreshBatches({ includeHostFields }); }, POLL_MS);
     const onVis = () => { if (!document.hidden) refreshBatches({ includeHostFields }); };
@@ -104,7 +129,7 @@ export default function App() {
       window.clearInterval(pollId);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [includeHostFields, refreshBatches]);
+  }, [isAppRoute, includeHostFields, refreshBatches]);
 
   const runBatchAction = useCallback(
     async ({ batchId, busyKey, call, okToast, errToast }) => {
@@ -136,7 +161,7 @@ export default function App() {
     async (batchId, items) => {
       const actor = volunteerId.trim();
       if (!actor) {
-        pushToast({ status: 400, tone: "error", title: "Volunteer ID required", detail: "Enter a volunteer ID in the top bar before claiming." });
+        pushToast({ status: 400, tone: "error", title: "Volunteer ID required", detail: "Enter a volunteer ID in Demo controls before claiming." });
         return false;
       }
       return runBatchAction({
@@ -186,42 +211,59 @@ export default function App() {
     [volunteerId, runBatchAction]
   );
 
+  if (!isAppRoute) {
+    return <LandingPage demoToolsEnabled={ENABLE_DEMO_TOOLS} onEnterApp={handleEnterApp} />;
+  }
+
   return (
-    <div className="app-shell">
+    <div className={`app-shell${showDemoUi ? " app-shell--demo-bar" : ""}`}>
       <TopBar
-        tabs={tabs}
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        volunteerId={volunteerId}
-        onChangeVolunteerId={handleVolunteerChange}
         lastSyncedAt={lastSyncedAt}
         isSyncing={isSyncing}
         syncError={syncError}
         localNowMs={localNowMs}
         onManualRefresh={() => refreshBatches({ includeHostFields })}
         onPushToast={pushToast}
+        onNavigateHome={() => navigate("/")}
+        showDemoToggle={ENABLE_DEMO_TOOLS}
+        demoActive={demoActive}
+        onToggleDemo={handleToggleDemo}
       />
+
+      {showDemoUi && DemoControlBar && (
+        <Suspense fallback={null}>
+          <DemoControlBar
+            activeTab={activeTab}
+            onSelectTab={setActiveTab}
+            volunteerId={volunteerId}
+            onChangeVolunteerId={handleVolunteerChange}
+          />
+        </Suspense>
+      )}
+
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
-      <main className={`app-main ${ENABLE_DEMO_TOOLS ? "" : "app-main--no-drawer"}`}>
+
+      <main className={`app-main${showDemoUi ? "" : " app-main--no-drawer"}`}>
         {syncError && (
           <div className="inline-banner inline-banner--error" role="alert">
             <span>Live sync paused: {syncError}</span>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => refreshBatches({ includeHostFields })}>Retry Now</button>
           </div>
         )}
-        {activeTab === "dispatch" && (
+        {activeTab === "volunteer" && (
           <VolunteerDispatch batches={batches} loading={loading} nowMs={nowMs} volunteerId={volunteerId} busyByBatch={busyByBatch} onClaim={handleClaim} onCancel={handleCancel} onCheckin={handleCheckin} onDeliver={handleDeliver} />
         )}
         {activeTab === "host" && (
-          <HostPortal batches={batches} loading={loading} nowMs={nowMs} presets={ENABLE_DEMO_TOOLS ? demoPresets : []} onCreateBatch={handleCreateBatch} onPushToast={pushToast} />
+          <HostPortal batches={batches} loading={loading} nowMs={nowMs} presets={showDemoUi ? demoPresets : []} onCreateBatch={handleCreateBatch} onPushToast={pushToast} />
         )}
-        {activeTab === "arena" && ENABLE_DEMO_TOOLS && ConcurrencyArena && (
+        {activeTab === "arena" && showDemoUi && ConcurrencyArena && (
           <Suspense fallback={<div className="lazy-fallback">Loading Concurrency Arena...</div>}>
             <ConcurrencyArena batches={batches} onRefreshBatches={() => refreshBatches({ includeHostFields: false })} onPushToast={pushToast} />
           </Suspense>
         )}
       </main>
-      {ENABLE_DEMO_TOOLS && AwsProofDrawer && (
+
+      {showDemoUi && AwsProofDrawer && (
         <Suspense fallback={null}><AwsProofDrawer lastSyncedAt={lastSyncedAt} /></Suspense>
       )}
     </div>

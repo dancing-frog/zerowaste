@@ -2,21 +2,35 @@ import { useEffect, useState } from "react";
 import { subscribeAlerts } from "../api.js";
 import { formatRelativeSync } from "../utils/core.js";
 
-const VOLUNTEER_PRESETS = ["vol-priya", "vol-rohan", "vol-aarav"];
 const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+export function BrandMark() {
+  return (
+    <>
+      <svg className="brand__mark" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+        <rect width="36" height="36" rx="10" fill="var(--emerald)" />
+        <path d="M11 23.5C11 16.5 16.2 11 24.5 10.5C24 18.8 18.5 24 11.5 24L11 23.5Z" fill="var(--bg-page)" />
+        <path d="M10.5 25.5L19.5 16.5" stroke="var(--terracotta)" strokeWidth="2.4" strokeLinecap="round" />
+      </svg>
+      <div className="brand__text">
+        <span className="brand__name">ZeroWaste</span>
+        <span className="brand__sub">Winter Food Rescue</span>
+      </div>
+    </>
+  );
+}
+
 export default function TopBar({
-  tabs,
-  activeTab,
-  onSelectTab,
-  volunteerId,
-  onChangeVolunteerId,
   lastSyncedAt,
   isSyncing,
   syncError,
   localNowMs,
   onManualRefresh,
   onPushToast,
+  onNavigateHome,
+  showDemoToggle = false,
+  demoActive = false,
+  onToggleDemo,
 }) {
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [email, setEmail] = useState("");
@@ -58,17 +72,9 @@ export default function TopBar({
     <header className="topbar">
       <div className="topbar__inner">
         <div className="topbar__left">
-          <div className="brand">
-            <svg className="brand__mark" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-              <rect width="36" height="36" rx="10" fill="var(--emerald)" />
-              <path d="M11 23.5C11 16.5 16.2 11 24.5 10.5C24 18.8 18.5 24 11.5 24L11 23.5Z" fill="var(--bg-page)" />
-              <path d="M10.5 25.5L19.5 16.5" stroke="var(--terracotta)" strokeWidth="2.4" strokeLinecap="round" />
-            </svg>
-            <div className="brand__text">
-              <span className="brand__name">ZeroWaste</span>
-              <span className="brand__sub">Winter Food Rescue</span>
-            </div>
-          </div>
+          <button type="button" className="brand brand--btn" onClick={onNavigateHome} aria-label="Go to ZeroWaste home">
+            <BrandMark />
+          </button>
 
           <div className="sync-pill" title={syncError || "Polling live API every 5 seconds"}>
             <span className={`sync-pill__indicator${indicatorMod}`} aria-hidden="true" />
@@ -88,41 +94,7 @@ export default function TopBar({
           </div>
         </div>
 
-        <nav className="topbar__tabs" aria-label="Workspace views">
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              className={`topbar__tab ${activeTab === tab.id ? "topbar__tab--active" : ""}`}
-              onClick={() => onSelectTab(tab.id)}
-              aria-current={activeTab === tab.id ? "page" : undefined}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </nav>
-
         <div className="topbar__right">
-          <div className="volunteer-picker">
-            <span className="volunteer-picker__label">Volunteer</span>
-            <div className="volunteer-picker__presets" role="group" aria-label="Volunteer presets">
-              {VOLUNTEER_PRESETS.map((p) => (
-                <button key={p} type="button" className={`volunteer-pill ${volunteerId === p ? "volunteer-pill--active" : ""}`} onClick={() => onChangeVolunteerId(p)}>
-                  {p}
-                </button>
-              ))}
-            </div>
-            <input
-              type="text"
-              className="volunteer-picker__input"
-              value={volunteerId}
-              onChange={(e) => onChangeVolunteerId(e.target.value)}
-              placeholder="vol-name"
-              aria-label="Active volunteer ID"
-              maxLength={40}
-            />
-          </div>
-
           <div className="alerts-anchor">
             <button
               type="button"
@@ -165,6 +137,19 @@ export default function TopBar({
               </>
             )}
           </div>
+
+          {showDemoToggle && (
+            <button
+              type="button"
+              className={`btn btn-sm demo-toggle-btn${demoActive ? " demo-toggle-btn--active" : ""}`}
+              onClick={onToggleDemo}
+              aria-pressed={demoActive}
+              title={demoActive ? "Hide demo controls and AWS live trace" : "Show demo controls and AWS live trace"}
+            >
+              <span className="demo-toggle-btn__dot" aria-hidden="true" />
+              {demoActive ? "Demo · ON" : "Demo"}
+            </button>
+          )}
         </div>
       </div>
     </header>

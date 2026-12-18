@@ -120,6 +120,11 @@ export function formatRelativeSync(lastSyncedMs, localNowMs) {
   return sec < SECONDS_PER_MINUTE ? `Synced ${sec}s ago` : `Synced ${Math.floor(sec / SECONDS_PER_MINUTE)}m ago`;
 }
 
+export const resolveAppRoute = (pathname) =>
+  typeof pathname === "string" && (pathname === "/app" || pathname.startsWith("/app/"))
+    ? "/app"
+    : "/";
+
 export const formatStatusLabel = (s) => STATUS_LABELS[s] || s;
 export const pluralizeTrays = (n) => (n === 1 ? "tray" : "trays");
 
