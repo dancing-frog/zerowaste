@@ -1,0 +1,193 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import {
+  BATCH_STATUS,
+  buildMapsDirectionsUrl,
+  computeClockOffset,
+  computeDispatchStats,
+  computeRemainingRatio,
+  filterAndSortBatches,
+  formatClaimDishes,
+  formatCountdown,
+  formatDistance,
+  formatRelativeSync,
+  formatStatusLabel,
+  formatTimestamp,
+  getSafetyUrgency,
+  hasValidCoords,
+  haversineKm,
+  isClaimTimerCritical,
+  isExpiringCandidate,
+  isPickableBatch,
+  pluralizeTrays,
+  roundCoord,
+  shortArnId,
+  validateHostItemRows,
+} from "../src/utils/core.js";
+
+describe("frontend geo utilities", () => {
+  it("validates coordinate ranges, Null Island, and types", () => {
+    assert.equal(hasValidCoords({ lat: 28.6139, lng: 77.209 }), true);
+    assert.equal(hasValidCoords({ lat: -90, lng: 180 }), true);
+    assert.equal(hasValidCoords({ lat: 90, lng: -180 }), true);
+    for (const bad of [null, undefined, {}, { lat: 0, lng: 0 }, { lat: 90.1, lng: 0 }, { lat: -90.1, lng: 0 }, { lat: 28, lng: 181 }, { lat: "28.6", lng: 77.2 }, { lat: Number.NaN, lng: 77.2 }]) {
+      assert.equal(hasValidCoords(bad), false);
+    }
+  });
+
+  it("rounds coordinates to 6 decimals and normalizes -0", () => {
+    assert.equal(roundCoord(28.6139391234), 28.613939);
+    assert.equal(Object.is(roundCoord(-0.0000001), 0), true);
+    assert.equal(roundCoord(Number.NaN), null);
+    assert.equal(roundCoord("28.6"), null);
+  });
+
+  it("computes haversine distances accurately and symmetrically", () => {
+    const cp = { lat: 28.6315, lng: 77.2197 };
+    const chhatarpur = { lat: 28.5041, lng: 77.1846 };
+    const d1 = haversineKm(cp, chhatarpur);
+    const d2 = haversineKm(chhatarpur, cp);
+    assert.ok(d1 > 14 && d1 < 15);
+    assert.ok(Math.abs(d1 - d2) < 1e-9);
+    assert.equal(haversineKm(cp, cp), 0);
+  });
+
+  it("formats distances across meter, decimal-km, integer-km, and invalid cases", () => {
+    assert.equal(formatDistance(0.002), "10 m away");
+    assert.equal(formatDistance(0.453), "450 m away");
+    assert.equal(formatDistance(2.14), "2.1 km away");
+    assert.equal(formatDistance(9.94), "9.9 km away");
+    assert.equal(formatDistance(14.6), "15 km away");
+    assert.equal(formatDistance(-1), "");
+    assert.equal(formatDistance(Number.NaN), "");
+  });
+
+  it("builds official Google Maps Directions links only for valid coordinates", () => {
+    assert.equal(buildMapsDirectionsUrl(28.6139, 77.209), "https://www.google.com/maps/dir/?api=1&destination=28.6139%2C77.209");
+    assert.equal(buildMapsDirectionsUrl(0, 0), null);
+    assert.equal(buildMapsDirectionsUrl(null, 77.2), null);
+  });
+});
+
+describe("frontend time utilities", () => {
+  it("formats countdowns across expired, MM:SS, Mm SSs, and Hh MMm ranges", () => {
+    assert.equal(formatCountdown(0), "Expired");
+    assert.equal(formatCountdown(-500), "Expired");
+    assert.equal(formatCountdown(1500), "00:02");
+    assert.equal(formatCountdown(84000), "01:24");
+    assert.equal(formatCountdown(14 * 60 * 1000 + 32 * 1000), "14m 32s");
+    assert.equal(formatCountdown(75 * 60 * 1000), "1h 15m");
+    assert.equal(formatCountdown(Number.NaN), "--:--");
+  });
+
+  it("computes clamped progress ratios, timestamps, relative sync, and clock offset", () => {
+    assert.equal(computeRemainingRatio(1000, 2000, 1250), 0.75);
+    assert.equal(computeRemainingRatio(1000, 2000, 500), 1);
+    assert.equal(computeRemainingRatio(1000, 2000, 2500), 0);
+    assert.equal(computeRemainingRatio(2000, 1000, 1500), 0);
+    assert.equal(computeRemainingRatio(null, 2000, 1500), 0);
+
+    assert.equal(formatTimestamp(null), "--");
+    assert.notEqual(formatTimestamp(Date.now()), "--");
+    assert.equal(formatRelativeSync(null, 5000), "Syncing...");
+    assert.equal(formatRelativeSync(4500, 5000), "Synced just now");
+    assert.equal(formatRelativeSync(6000, 5000), "Synced just now");
+    assert.equal(formatRelativeSync(5000, 17000), "Synced 12s ago");
+    assert.equal(formatRelativeSync(1000, 125000), "Synced 2m ago");
+    assert.equal(computeClockOffset("bad"), 0);
+    assert.equal(typeof computeClockOffset(Date.now() + 500), "number");
+  });
+});
+
+describe("frontend batch, stats, sorting, urgency, and host form utilities", () => {
+  const sampleBatches = [
+    { batchId: "b1", status: BATCH_STATUS.OPEN, expired: false, traysAvailable: 10, traysClaimed: 0, traysCheckedIn: 0, traysDelivered: 0, createdAt: 100, expiresAt: 5000 },
+    { batchId: "b2", status: BATCH_STATUS.PARTIALLY_CLAIMED, expired: false, traysAvailable: 4, traysClaimed: 6, traysCheckedIn: 2, traysDelivered: 4, createdAt: 200, expiresAt: 3000 },
+    { batchId: "b3", status: BATCH_STATUS.DELIVERED, expired: false, traysAvailable: 0, traysClaimed: 0, traysCheckedIn: 0, traysDelivered: 8, createdAt: 300, expiresAt: 4000 },
+    { batchId: "b4", status: BATCH_STATUS.EXPIRED, expired: true, traysAvailable: 0, traysClaimed: 0, traysCheckedIn: 0, traysDelivered: 0, createdAt: 250, expiresAt: 1000 },
+    { batchId: "b5", status: BATCH_STATUS.PARTIALLY_DELIVERED, expired: true, traysAvailable: 0, traysClaimed: 0, traysCheckedIn: 0, traysDelivered: 6, createdAt: 350, expiresAt: 2000 },
+  ];
+
+  it("computes dispatch impact stats accurately across all statuses", () => {
+    assert.deepEqual(computeDispatchStats(sampleBatches), {
+      openNow: 2,
+      traysAvailable: 14,
+      inTransitTrays: 8,
+      traysRescued: 18,
+    });
+  });
+
+  it("filters and sorts batches by active, delivered, all, nearest, expiring, and newest", () => {
+    assert.deepEqual(
+      filterAndSortBatches({ batches: sampleBatches, filterMode: "active", sortMode: "expiring", distanceMap: new Map() }).map((b) => b.batchId),
+      ["b2", "b1"]
+    );
+    assert.deepEqual(
+      filterAndSortBatches({ batches: sampleBatches, filterMode: "delivered", sortMode: "newest", distanceMap: new Map() }).map((b) => b.batchId),
+      ["b5", "b3"]
+    );
+    assert.deepEqual(
+      filterAndSortBatches({
+        batches: sampleBatches,
+        filterMode: "all",
+        sortMode: "nearest",
+        distanceMap: new Map([["b1", 5.2], ["b3", 1.1]]),
+      }).map((b) => b.batchId),
+      ["b3", "b1", "b5", "b4", "b2"]
+    );
+    assert.deepEqual(
+      filterAndSortBatches({ batches: sampleBatches, filterMode: "all", sortMode: "expiring", distanceMap: new Map() }).map((b) => b.batchId),
+      ["b2", "b1", "b4", "b5", "b3"]
+    );
+  });
+
+  it("evaluates pickability, expiry candidacy, and urgency thresholds for demo and standard modes", () => {
+    assert.equal(isPickableBatch(sampleBatches[0]), true);
+    assert.equal(isPickableBatch(sampleBatches[1]), true);
+    assert.equal(isPickableBatch(sampleBatches[2]), false);
+    assert.equal(isPickableBatch({ ...sampleBatches[0], isLegacy: true }), false);
+    assert.equal(isPickableBatch({ ...sampleBatches[0], expired: true }), false);
+    assert.equal(isExpiringCandidate(sampleBatches[0]), true);
+    assert.equal(isExpiringCandidate(sampleBatches[3]), false);
+
+    assert.equal(getSafetyUrgency(null, true), "normal");
+    assert.equal(getSafetyUrgency(20000, true), "critical");
+    assert.equal(getSafetyUrgency(45000, true), "urgent");
+    assert.equal(getSafetyUrgency(80000, true), "normal");
+    assert.equal(getSafetyUrgency(5 * 60 * 1000, false), "critical");
+    assert.equal(getSafetyUrgency(20 * 60 * 1000, false), "urgent");
+    assert.equal(getSafetyUrgency(40 * 60 * 1000, false), "normal");
+
+    assert.equal(isClaimTimerCritical(null, true), false);
+    assert.equal(isClaimTimerCritical(9000, true), true);
+    assert.equal(isClaimTimerCritical(15000, true), false);
+    assert.equal(isClaimTimerCritical(2 * 60 * 1000, false), true);
+    assert.equal(isClaimTimerCritical(5 * 60 * 1000, false), false);
+  });
+
+  it("validates host item rows thoroughly", () => {
+    const valid = validateHostItemRows([{ name: "Shahi Paneer", traysTotal: "12" }, { name: "Dal Makhani", traysTotal: "4" }]);
+    assert.equal(valid.valid, true);
+    assert.equal(valid.totalTrays, 16);
+
+    assert.equal(validateHostItemRows([]).valid, false);
+    assert.match(validateHostItemRows([{ name: "   ", traysTotal: "5" }]).error, /needs a name/);
+    assert.match(validateHostItemRows([{ name: "x".repeat(81), traysTotal: "5" }]).error, /80 characters/);
+    assert.match(validateHostItemRows([{ name: "Paneer", traysTotal: "5" }, { name: "paneer", traysTotal: "3" }]).error, /Duplicate/);
+    assert.match(validateHostItemRows([{ name: "Dal", traysTotal: "0" }]).error, /whole number >= 1/);
+    assert.match(validateHostItemRows([{ name: "Dal", traysTotal: "501" }]).error, /cannot exceed 500/);
+  });
+
+  it("formats status labels, tray plurals, claim dishes, and ARN suffixes", () => {
+    assert.equal(formatStatusLabel(BATCH_STATUS.PARTIALLY_CLAIMED), "Partially Claimed");
+    assert.equal(formatStatusLabel("CUSTOM_STATE"), "CUSTOM_STATE");
+    assert.equal(pluralizeTrays(1), "tray");
+    assert.equal(pluralizeTrays(2), "trays");
+    assert.equal(formatClaimDishes({ itemBreakdown: [{ name: "Shahi Paneer", qty: 8 }, { name: "Dal Makhani", qty: 3 }] }), "8x Shahi Paneer, 3x Dal Makhani");
+    assert.equal(formatClaimDishes({ traysCount: 1 }), "1 tray");
+    assert.equal(formatClaimDishes({ traysCount: 5 }), "5 trays");
+    assert.equal(shortArnId("arn:aws:states:ap-southeast-2:123456789012:execution:Expiry:abc123456789012345"), "...23456789012345");
+    assert.equal(shortArnId("arn:aws:states:ap-southeast-2:123:execution:X:shortId"), "shortId");
+    assert.equal(shortArnId(null), null);
+  });
+});

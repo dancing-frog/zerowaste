@@ -1,118 +1,66 @@
 import { useEffect, useState } from "react";
 import { getRecentApiTraces, subscribeApiTrace } from "../api.js";
-import { formatTimestamp } from "../utils/time.js";
+import { formatTimestamp, shortArnId } from "../utils/core.js";
 import "./demo.css";
 
-function shortExecId(arn) {
-  if (typeof arn !== "string" || !arn) {
-    return null;
-  }
-  const parts = arn.split(":");
-  return parts[parts.length - 1] || arn;
-}
-
-function getStatusPillClass(status) {
-  if (status >= 200 && status < 300) {
-    return "trace-pill trace-pill--ok";
-  }
-  if (status === 403) {
-    return "trace-pill trace-pill--warn";
-  }
-  return "trace-pill trace-pill--err";
-}
+const MAX_TRACES = 8;
+const pillMod = (s) => (s >= 200 && s < 300 ? "ok" : s === 403 ? "warn" : "err");
 
 export default function AwsProofDrawer({ lastSyncedAt }) {
   const [expanded, setExpanded] = useState(false);
-  const [traces, setTraces] = useState(() => getRecentApiTraces().slice(0, 8));
+  const [traces, setTraces] = useState(() => getRecentApiTraces().slice(0, MAX_TRACES));
   const [totalCalls, setTotalCalls] = useState(() => getRecentApiTraces().length);
 
-  useEffect(() => {
-    const unsubscribe = subscribeApiTrace((entry) => {
-      setTotalCalls((count) => count + 1);
-      setTraces((prev) => [entry, ...prev.filter((item) => item.id !== entry.id)].slice(0, 8));
-    });
-    return unsubscribe;
-  }, []);
+  useEffect(
+    () =>
+      subscribeApiTrace((entry) => {
+        setTotalCalls((n) => n + 1);
+        setTraces((prev) => [entry, ...prev.filter((t) => t.id !== entry.id)].slice(0, MAX_TRACES));
+      }),
+    []
+  );
 
   const latest = traces[0] || null;
 
   return (
     <aside className="proof-drawer" aria-label="AWS Live Trace">
       <div className="proof-drawer__bar">
-        <button
-          type="button"
-          className="proof-drawer__toggle"
-          onClick={() => setExpanded((prev) => !prev)}
-          aria-expanded={expanded}
-        >
+        <button type="button" className="proof-drawer__toggle" onClick={() => setExpanded((e) => !e)} aria-expanded={expanded}>
           <span>AWS Live Trace</span>
           <span className="proof-drawer__count">{totalCalls} calls</span>
-          <span className="mono" style={{ fontSize: "11px", color: "var(--ink-slate-muted)" }}>
-            {expanded ? "Collapse" : "Expand"}
-          </span>
+          <span className="mono" style={{ fontSize: "11px", color: "var(--ink-slate-muted)" }}>{expanded ? "Collapse" : "Expand"}</span>
         </button>
-
         <div className="proof-drawer__meta">
           <span>GSI: BatchesByCreatedAt</span>
           <span>Sync: {formatTimestamp(lastSyncedAt)}</span>
-          {latest && (
-            <span>
-              Last: {latest.method} HTTP {latest.status || "ERR"} ({latest.durationMs} ms)
-            </span>
-          )}
+          {latest && <span>Last: {latest.method} HTTP {latest.status || "ERR"} ({latest.durationMs} ms)</span>}
         </div>
       </div>
 
       {expanded && (
         <div className="proof-drawer__body">
-          {traces.length === 0 ? (
-            <p className="mono" style={{ fontSize: "12px", color: "var(--ink-slate-muted)" }}>
-              Waiting for live API requests...
-            </p>
+          {!traces.length ? (
+            <p className="mono" style={{ fontSize: "12px", color: "var(--ink-slate-muted)" }}>Waiting for live API requests...</p>
           ) : (
             <table className="trace-table">
               <thead>
-                <tr>
-                  <th>Time</th>
-                  <th>Method</th>
-                  <th>Route</th>
-                  <th>Status</th>
-                  <th>Latency</th>
-                  <th>AWS Proof / Step Functions</th>
-                </tr>
+                <tr><th>Time</th><th>Method</th><th>Route</th><th>Status</th><th>Latency</th><th>AWS Proof / Step Functions</th></tr>
               </thead>
               <tbody>
-                {traces.map((trace) => {
-                  const expiryId = shortExecId(trace.meta?.expiryExecutionArn);
-                  const noShowId = shortExecId(trace.meta?.noShowExecutionArn);
+                {traces.map((t) => {
+                  const expiryId = shortArnId(t.meta?.expiryExecutionArn);
+                  const noShowId = shortArnId(t.meta?.noShowExecutionArn);
                   return (
-                    <tr key={trace.id}>
-                      <td>{formatTimestamp(trace.at)}</td>
-                      <td>{trace.method}</td>
-                      <td>{trace.path}</td>
+                    <tr key={t.id}>
+                      <td>{formatTimestamp(t.at)}</td>
+                      <td>{t.method}</td>
+                      <td>{t.path}</td>
+                      <td><span className={`trace-pill trace-pill--${pillMod(t.status)}`}>{t.status > 0 ? `HTTP ${t.status}` : "NET ERR"}</span></td>
+                      <td>{t.durationMs} ms</td>
                       <td>
-                        <span className={getStatusPillClass(trace.status)}>
-                          {trace.status > 0 ? `HTTP ${trace.status}` : "NET ERR"}
-                        </span>
-                      </td>
-                      <td>{trace.durationMs} ms</td>
-                      <td>
-                        {expiryId && (
-                          <span className="trace-exec">Expiry SFN: {expiryId}</span>
-                        )}
-                        {noShowId && (
-                          <span className="trace-exec">No-Show SFN: {noShowId}</span>
-                        )}
-                        {!expiryId && !noShowId && trace.meta?.count !== undefined && (
-                          <span>GSI query ({trace.meta.count} rows)</span>
-                        )}
-                        {!expiryId && !noShowId && trace.meta?.error && (
-                          <span>{trace.meta.error}</span>
-                        )}
-                        {!expiryId &&
-                          !noShowId &&
-                          trace.meta?.count === undefined &&
-                          !trace.meta?.error && <span>DynamoDB ap-southeast-2</span>}
+                        {expiryId && <span className="trace-exec">Expiry SFN: {expiryId}</span>}
+                        {noShowId && <span className="trace-exec">No-Show SFN: {noShowId}</span>}
+                        {!expiryId && !noShowId && (t.meta?.count !== undefined ? `GSI query (${t.meta.count} rows)` : t.meta?.error || "DynamoDB ap-southeast-2")}
                       </td>
                     </tr>
                   );

@@ -1,6 +1,13 @@
 import { UpdateCommand } from "@aws-sdk/lib-dynamodb";
-import { getDdb } from "../lib/clients.mjs";
-import { getBatchConsistent, historyEntry } from "../lib/batches.mjs";
+import { getBatchConsistent, getDdb } from "../lib/aws.mjs";
+import {
+  BATCH_STATUS,
+  CLAIM_STATUS,
+  createHistoryEntry,
+  EXPIRE_MAX_ATTEMPTS,
+  HISTORY_EVENT,
+  isMultiItemBatch,
+} from "../lib/domain.mjs";
 
 async function expireLegacyBatch(batchId, now) {
   try {
@@ -8,138 +15,84 @@ async function expireLegacyBatch(batchId, now) {
       new UpdateCommand({
         TableName: process.env.TABLE_NAME,
         Key: { batchId },
-        UpdateExpression:
-          "SET #s = :expired, traysAvailable = :zero, claimExpiresAt = :nullVal, #h = list_append(if_not_exists(#h, :emptyList), :historyEntry)",
-        ConditionExpression:
-          "attribute_exists(batchId) AND (#s = :open OR #s = :claimed)",
+        UpdateExpression: "SET #s = :expired, traysAvailable = :zero, claimExpiresAt = :nullVal, #h = list_append(if_not_exists(#h, :emptyList), :historyEntry)",
+        ConditionExpression: "attribute_exists(batchId) AND (#s = :open OR #s = :claimed)",
         ExpressionAttributeNames: { "#s": "status", "#h": "history" },
         ExpressionAttributeValues: {
-          ":expired": "EXPIRED",
-          ":open": "OPEN",
-          ":claimed": "CLAIMED",
+          ":expired": BATCH_STATUS.EXPIRED,
+          ":open": BATCH_STATUS.OPEN,
+          ":claimed": BATCH_STATUS.CLAIMED,
           ":zero": 0,
           ":nullVal": null,
           ":emptyList": [],
-          ":historyEntry": [
-            historyEntry(
-              "EXPIRED",
-              now,
-              "system",
-              "Expired after food safety window elapsed"
-            ),
-          ],
+          ":historyEntry": [createHistoryEntry({ event: HISTORY_EVENT.EXPIRED, at: now, actor: "system", note: "Expired after food safety window elapsed" })],
         },
         ReturnValues: "ALL_NEW",
       })
     );
     return { expired: true, batchId };
   } catch (err) {
-    if (err?.name === "ConditionalCheckFailedException") {
-      return {
-        expired: false,
-        batchId,
-        reason: "already_checked_in_delivered_or_expired",
-      };
-    }
+    if (err?.name === "ConditionalCheckFailedException") return { expired: false, batchId, reason: "already_checked_in_delivered_or_expired" };
     throw err;
   }
 }
 
 export const handler = async (event) => {
   const { batchId } = event || {};
-
   if (!batchId) {
     console.warn("Invalid expireBatch event payload:", event);
-    return {
-      expired: false,
-      batchId: null,
-      reason: "invalid_input",
-    };
+    return { expired: false, batchId: null, reason: "invalid_input" };
   }
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < EXPIRE_MAX_ATTEMPTS; attempt++) {
     const batch = await getBatchConsistent(batchId);
-    if (!batch) {
-      return { expired: false, batchId, reason: "not_found" };
-    }
+    if (!batch) return { expired: false, batchId, reason: "not_found" };
 
     const now = Date.now();
-    if (!batch.items || typeof batch.items !== "object" || Array.isArray(batch.items)) {
-      return expireLegacyBatch(batchId, now);
-    }
+    if (!isMultiItemBatch(batch)) return expireLegacyBatch(batchId, now);
+    if (batch.expired === true) return { expired: false, batchId, reason: "already_expired" };
 
-    if (batch.expired === true) {
-      return { expired: false, batchId, reason: "already_expired" };
-    }
+    const claimed = Object.values(batch.claims || {}).filter((c) => c?.status === CLAIM_STATUS.CLAIMED);
+    const avail = Number(batch.traysAvailable ?? 0);
+    if (avail === 0 && claimed.length === 0) return { expired: false, batchId, reason: "all_trays_checked_in_or_delivered" };
 
-    const claimedClaims = Object.values(batch.claims || {}).filter(
-      (c) => c && c.status === "CLAIMED"
-    );
-    const traysAvailable = Number(batch.traysAvailable ?? 0);
-
-    if (traysAvailable === 0 && claimedClaims.length === 0) {
-      return {
-        expired: false,
-        batchId,
-        reason: "all_trays_checked_in_or_delivered",
-      };
-    }
-
-    const itemIds = Object.keys(batch.items);
-    const exprNames = {
-      "#expired": "expired",
-      "#h": "history",
-    };
-    const exprValues = {
+    const names = { "#expired": "expired", "#h": "history" };
+    const values = {
       ":true": true,
       ":zero": 0,
       ":emptyList": [],
       ":historyEntry": [
-        historyEntry(
-          "EXPIRED",
-          now,
-          "system",
-          claimedClaims.length > 0
-            ? `Food safety window closed; expired ${traysAvailable} unclaimed trays and ${claimedClaims.length} unchecked-in claim(s)`
-            : `Food safety window closed; expired ${traysAvailable} unclaimed trays`
-        ),
+        createHistoryEntry({
+          event: HISTORY_EVENT.EXPIRED,
+          at: now,
+          actor: "system",
+          note: claimed.length
+            ? `Food safety window closed; expired ${avail} unclaimed trays and ${claimed.length} unchecked-in claim(s)`
+            : `Food safety window closed; expired ${avail} unclaimed trays`,
+        }),
       ],
     };
+    const sets = ["#expired = :true", "traysAvailable = :zero", "#h = list_append(if_not_exists(#h, :emptyList), :historyEntry)"];
+    const conds = ["attribute_exists(batchId)", "#expired <> :true"];
 
-    const setParts = [
-      "#expired = :true",
-      "traysAvailable = :zero",
-      "#h = list_append(if_not_exists(#h, :emptyList), :historyEntry)",
-    ];
-    const conditionParts = [
-      "attribute_exists(batchId)",
-      "#expired <> :true",
-    ];
-
-    if (itemIds.length > 0) {
-      exprNames["#items"] = "items";
-      itemIds.forEach((itemId, idx) => {
-        const key = `#i${idx}`;
-        exprNames[key] = itemId;
-        setParts.push(`#items.${key}.traysAvailable = :zero`);
+    const itemIds = Object.keys(batch.items);
+    if (itemIds.length) {
+      names["#items"] = "items";
+      itemIds.forEach((id, i) => {
+        names[`#i${i}`] = id;
+        sets.push(`#items.#i${i}.traysAvailable = :zero`);
       });
     }
-
-    if (claimedClaims.length > 0) {
-      exprNames["#claims"] = "claims";
-      exprNames["#s"] = "status";
-      exprValues[":claimed"] = "CLAIMED";
-      exprValues[":expiredStatus"] = "EXPIRED";
-      exprValues[":nullVal"] = null;
-
-      claimedClaims.forEach((claim, idx) => {
-        const key = `#c${idx}`;
-        exprNames[key] = claim.claimId;
-        conditionParts.push(`#claims.${key}.#s = :claimed`);
-        setParts.push(
-          `#claims.${key}.#s = :expiredStatus`,
-          `#claims.${key}.claimExpiresAt = :nullVal`
-        );
+    if (claimed.length) {
+      names["#claims"] = "claims";
+      names["#s"] = "status";
+      values[":claimed"] = CLAIM_STATUS.CLAIMED;
+      values[":expiredStatus"] = CLAIM_STATUS.EXPIRED;
+      values[":nullVal"] = null;
+      claimed.forEach((c, i) => {
+        names[`#c${i}`] = c.claimId;
+        conds.push(`#claims.#c${i}.#s = :claimed`);
+        sets.push(`#claims.#c${i}.#s = :expiredStatus`, `#claims.#c${i}.claimExpiresAt = :nullVal`);
       });
     }
 
@@ -148,35 +101,22 @@ export const handler = async (event) => {
         new UpdateCommand({
           TableName: process.env.TABLE_NAME,
           Key: { batchId },
-          UpdateExpression: `SET ${setParts.join(", ")}`,
-          ConditionExpression: conditionParts.join(" AND "),
-          ExpressionAttributeNames: exprNames,
-          ExpressionAttributeValues: exprValues,
+          UpdateExpression: `SET ${sets.join(", ")}`,
+          ConditionExpression: conds.join(" AND "),
+          ExpressionAttributeNames: names,
+          ExpressionAttributeValues: values,
           ReturnValues: "ALL_NEW",
         })
       );
-
-      return {
-        expired: true,
-        batchId,
-        expiredClaims: claimedClaims.length,
-      };
+      return { expired: true, batchId, expiredClaims: claimed.length };
     } catch (err) {
       if (err?.name === "ConditionalCheckFailedException") {
-        if (attempt === 0) {
-          continue;
-        }
-        return {
-          expired: false,
-          batchId,
-          reason: "concurrent_state_change",
-        };
+        if (attempt < EXPIRE_MAX_ATTEMPTS - 1) continue;
+        return { expired: false, batchId, reason: "concurrent_state_change" };
       }
-
       console.error(`Failed to expire batch ${batchId}:`, err);
       throw err;
     }
   }
-
   return { expired: false, batchId, reason: "retry_exhausted" };
 };

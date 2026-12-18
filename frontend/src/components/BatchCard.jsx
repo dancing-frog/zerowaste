@@ -1,65 +1,42 @@
 import { useState } from "react";
 import {
+  BATCH_STATUS,
   buildMapsDirectionsUrl,
-  formatDistance,
-  hasValidCoords,
-} from "../utils/geo.js";
-import {
+  CLAIM_STATUS,
   computeRemainingRatio,
+  formatClaimDishes,
   formatCountdown,
+  formatDistance,
+  formatStatusLabel,
   formatTimestamp,
-} from "../utils/time.js";
-import "./BatchCard.css";
+  getSafetyUrgency,
+  hasValidCoords,
+  isClaimTimerCritical,
+  isExpiringCandidate,
+  isPickableBatch,
+  PIN_LEN,
+  pluralizeTrays,
+} from "../utils/core.js";
 
-const STATUS_LABELS = {
-  OPEN: "Open",
-  PARTIALLY_CLAIMED: "Partially Claimed",
-  CLAIMED: "Claimed",
-  CHECKED_IN: "Checked In",
-  PARTIALLY_DELIVERED: "Partially Delivered",
-  DELIVERED: "Delivered",
-  CANCELLED: "Cancelled",
-  AUTO_RELEASED: "Auto-Released",
-  EXPIRED: "Expired",
-};
-
-function formatClaimDishes(claim) {
-  if (Array.isArray(claim.itemBreakdown) && claim.itemBreakdown.length > 0) {
-    return claim.itemBreakdown.map((it) => `${it.qty}x ${it.name}`).join(", ");
-  }
-  return `${claim.traysCount || 0} trays`;
-}
+const OTHER_CLAIM_VISIBLE = new Set([CLAIM_STATUS.CLAIMED, CLAIM_STATUS.CHECKED_IN, CLAIM_STATUS.DELIVERED]);
 
 export function AuditTrailAccordion({ history }) {
   const [open, setOpen] = useState(false);
   const items = Array.isArray(history) ? history : [];
-
-  if (items.length === 0) {
-    return null;
-  }
+  if (!items.length) return null;
 
   return (
-    <div className="audit-section" onClick={(event) => event.stopPropagation()}>
-      <button
-        type="button"
-        className="audit-toggle"
-        onClick={() => setOpen((prev) => !prev)}
-        aria-expanded={open}
-      >
-        <span>
-          Audit Trail ({items.length} {items.length === 1 ? "event" : "events"})
-        </span>
+    <div className="audit-section" onClick={(e) => e.stopPropagation()}>
+      <button type="button" className="audit-toggle" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        <span>Audit Trail ({items.length} {items.length === 1 ? "event" : "events"})</span>
         <span className="mono">{open ? "Hide" : "Show"}</span>
       </button>
-
       {open && (
         <ol className="audit-list">
-          {items.map((entry, idx) => (
-            <li key={`${entry.event}-${entry.at}-${idx}`} className="audit-item">
+          {items.map((entry, i) => (
+            <li key={`${entry.event}-${entry.at}-${i}`} className="audit-item">
               <span className="audit-item__event">{entry.event}</span>
-              <span className="audit-item__note">
-                {entry.note} ({entry.actor})
-              </span>
+              <span className="audit-item__note">{entry.note} ({entry.actor})</span>
               <span className="audit-item__time">{formatTimestamp(entry.at)}</span>
             </li>
           ))}
@@ -69,146 +46,145 @@ export function AuditTrailAccordion({ history }) {
   );
 }
 
-function VolunteerClaimPanel({
-  batch,
-  claim,
-  nowMs,
-  mapsUrl,
-  busyAction,
-  onCancel,
-  onCheckin,
-  onDeliver,
-}) {
-  const [pinInput, setPinInput] = useState("");
-  const claimStatus = claim.status || "CLAIMED";
-  const claimRemainingMs =
-    claimStatus === "CLAIMED" && typeof claim.claimExpiresAt === "number"
-      ? claim.claimExpiresAt - nowMs
-      : null;
-  const claimRatio = computeRemainingRatio(
-    claim.claimedAt,
-    claim.claimExpiresAt,
-    nowMs
-  );
-  const claimCritical =
-    claimRemainingMs !== null &&
-    (batch.demoMode ? claimRemainingMs <= 10000 : claimRemainingMs <= 3 * 60 * 1000);
+function DishClaimSelector({ batchId, itemsList, activeVolunteer, mapsUrl, busyAction, onClaim }) {
+  const [qtyByItem, setQtyByItem] = useState({});
+  const clamped = {};
+  let selectedTotal = 0;
+  for (const d of itemsList) {
+    const q = Math.max(0, Math.min(qtyByItem[d.itemId] ?? 0, Number(d.traysAvailable ?? 0)));
+    clamped[d.itemId] = q;
+    selectedTotal += q;
+  }
 
-  const handleCheckinSubmit = async (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    if (pinInput.length !== 4) {
-      return;
-    }
-    const ok = await onCheckin(batch.batchId, claim.claimId, pinInput);
-    if (ok) {
-      setPinInput("");
-    }
+  const stepQty = (id, max, delta) =>
+    setQtyByItem((p) => ({ ...p, [id]: Math.max(0, Math.min(Math.min(p[id] ?? 0, max) + delta, max)) }));
+
+  const handleClaim = async () => {
+    const requested = itemsList.map((d) => ({ itemId: d.itemId, qty: clamped[d.itemId] || 0 })).filter((e) => e.qty > 0);
+    if (requested.length && (await onClaim(batchId, requested))) setQtyByItem({});
   };
 
   return (
-    <div className={`claim-panel claim-panel--${claimStatus}`}>
-      <div className="claim-panel__top">
-        <span className="claim-panel__dishes">{formatClaimDishes(claim)}</span>
-        <span className={`status-badge status-badge--${claimStatus}`}>
-          {STATUS_LABELS[claimStatus] || claimStatus}
-        </span>
+    <div className="dish-selector" onClick={(e) => e.stopPropagation()}>
+      <div className="dish-selector__head">
+        <span className="dish-selector__title">Select Trays to Claim</span>
+        <div className="dish-selector__quick">
+          <button
+            type="button"
+            className="text-link-btn"
+            onClick={() => setQtyByItem(Object.fromEntries(itemsList.map((d) => [d.itemId, Number(d.traysAvailable ?? 0)])))}
+            disabled={Boolean(busyAction)}
+          >
+            All Remaining
+          </button>
+          {selectedTotal > 0 && (
+            <button type="button" className="text-link-btn" onClick={() => setQtyByItem({})} disabled={Boolean(busyAction)}>
+              Clear
+            </button>
+          )}
+        </div>
       </div>
 
-      {claimStatus === "CLAIMED" && claimRemainingMs !== null && (
-        <div
-          className={`timer-block ${
-            claimCritical ? "timer-block--critical" : "timer-block--urgent"
-          }`}
-        >
+      <div className="dish-rows">
+        {itemsList.map((d) => {
+          const avail = Number(d.traysAvailable ?? 0);
+          const qty = clamped[d.itemId] ?? 0;
+          return (
+            <div key={d.itemId} className={`dish-row ${avail === 0 ? "dish-row--empty" : ""}`}>
+              <div className="dish-row__info">
+                <div className="dish-row__name">{d.name}</div>
+                <div className="dish-row__stock">{avail} / {d.traysTotal} left</div>
+              </div>
+              <div className="qty-stepper">
+                <button type="button" className="qty-stepper__btn" onClick={() => stepQty(d.itemId, avail, -1)} disabled={qty <= 0 || Boolean(busyAction)} aria-label={`Decrease ${d.name}`}>-</button>
+                <span className="qty-stepper__val">{qty}</span>
+                <button type="button" className="qty-stepper__btn" onClick={() => stepQty(d.itemId, avail, 1)} disabled={qty >= avail || Boolean(busyAction)} aria-label={`Increase ${d.name}`}>+</button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="batch-actions">
+        <button type="button" className="btn btn-primary" disabled={!activeVolunteer || selectedTotal === 0 || Boolean(busyAction)} onClick={handleClaim}>
+          {busyAction === "claim" ? "Claiming..." : `Claim Selected (${selectedTotal} ${pluralizeTrays(selectedTotal)})`}
+        </button>
+        {mapsUrl && <a href={mapsUrl} target="_blank" rel="noopener noreferrer" className="btn btn-secondary">Navigate</a>}
+      </div>
+    </div>
+  );
+}
+
+function VolunteerClaimPanel({ batch, claim, nowMs, mapsUrl, busyAction, onCancel, onCheckin, onDeliver }) {
+  const [pin, setPin] = useState("");
+  const status = claim.status || CLAIM_STATUS.CLAIMED;
+  const remainingMs = status === CLAIM_STATUS.CLAIMED && typeof claim.claimExpiresAt === "number" ? claim.claimExpiresAt - nowMs : null;
+  const ratio = computeRemainingRatio(claim.claimedAt, claim.claimExpiresAt, nowMs);
+  const critical = isClaimTimerCritical(remainingMs, batch.demoMode);
+  const mod = critical ? "critical" : "urgent";
+
+  const handleCheckin = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (pin.length === PIN_LEN && (await onCheckin(batch.batchId, claim.claimId, pin))) setPin("");
+  };
+
+  return (
+    <div className={`claim-panel claim-panel--${status}`}>
+      <div className="claim-panel__top">
+        <span className="claim-panel__dishes">{formatClaimDishes(claim)}</span>
+        <span className={`status-badge status-badge--${status}`}>{formatStatusLabel(status)}</span>
+      </div>
+
+      {status === CLAIM_STATUS.CLAIMED && remainingMs !== null && (
+        <div className={`timer-block timer-block--${mod}`}>
           <div className="timer-block__row">
             <span className="timer-block__label">Check-In Auto-Release Timer</span>
-            <span className="timer-block__value">
-              {formatCountdown(claimRemainingMs)}
-            </span>
+            <span className="timer-block__value">{formatCountdown(remainingMs)}</span>
           </div>
           <div className="timer-bar">
-            <div
-              className={`timer-bar__fill ${
-                claimCritical ? "timer-bar__fill--critical" : "timer-bar__fill--urgent"
-              }`}
-              style={{ transform: `scaleX(${claimRatio})` }}
-            />
+            <div className={`timer-bar__fill timer-bar__fill--${mod}`} style={{ transform: `scaleX(${ratio})` }} />
           </div>
         </div>
       )}
 
-      {claimStatus === "CLAIMED" && (
+      {status === CLAIM_STATUS.CLAIMED && (
         <div className="batch-actions">
-          <form className="pin-checkin-form" onSubmit={handleCheckinSubmit}>
+          <form className="pin-checkin-form" onSubmit={handleCheckin}>
             <input
               type="text"
               inputMode="numeric"
               pattern="[0-9]*"
-              maxLength={4}
+              maxLength={PIN_LEN}
               className="pin-input"
-              value={pinInput}
-              onChange={(event) =>
-                setPinInput(event.target.value.replace(/\D/g, "").slice(0, 4))
-              }
+              value={pin}
+              onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, PIN_LEN))}
               placeholder="PIN"
               aria-label="4-digit venue pickup PIN"
             />
-            <button
-              type="submit"
-              className="btn btn-emerald btn-sm"
-              disabled={pinInput.length !== 4 || Boolean(busyAction)}
-            >
+            <button type="submit" className="btn btn-emerald btn-sm" disabled={pin.length !== PIN_LEN || Boolean(busyAction)}>
               {busyAction === `checkin:${claim.claimId}` ? "Checking In..." : "Check In"}
             </button>
           </form>
-          <button
-            type="button"
-            className="btn btn-danger-outline btn-sm"
-            disabled={Boolean(busyAction)}
-            onClick={() => onCancel(batch.batchId, claim.claimId)}
-          >
+          <button type="button" className="btn btn-danger-outline btn-sm" disabled={Boolean(busyAction)} onClick={() => onCancel(batch.batchId, claim.claimId)}>
             {busyAction === `cancel:${claim.claimId}` ? "Releasing..." : "Cancel Claim"}
           </button>
-          {mapsUrl && (
-            <a
-              href={mapsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn btn-secondary btn-sm"
-            >
-              Navigate
-            </a>
-          )}
+          {mapsUrl && <a href={mapsUrl} target="_blank" rel="noopener noreferrer" className="btn btn-secondary btn-sm">Navigate</a>}
         </div>
       )}
 
-      {claimStatus === "CHECKED_IN" && (
+      {status === CLAIM_STATUS.CHECKED_IN && (
         <div className="batch-actions">
-          <button
-            type="button"
-            className="btn btn-emerald btn-sm"
-            disabled={Boolean(busyAction)}
-            onClick={() => onDeliver(batch.batchId, claim.claimId)}
-          >
+          <button type="button" className="btn btn-emerald btn-sm" disabled={Boolean(busyAction)} onClick={() => onDeliver(batch.batchId, claim.claimId)}>
             {busyAction === `deliver:${claim.claimId}` ? "Saving..." : "Mark Delivered"}
           </button>
-          {mapsUrl && (
-            <a
-              href={mapsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn btn-secondary btn-sm"
-            >
-              Navigate
-            </a>
-          )}
+          {mapsUrl && <a href={mapsUrl} target="_blank" rel="noopener noreferrer" className="btn btn-secondary btn-sm">Navigate</a>}
         </div>
       )}
 
-      {claimStatus === "DELIVERED" && (
+      {status === CLAIM_STATUS.DELIVERED && (
         <div style={{ fontSize: "12.5px", fontWeight: 600, color: "var(--emerald)" }}>
-          Delivered at {formatTimestamp(claim.deliveredAt)} — {claim.traysCount} trays rescued
+          Delivered at {formatTimestamp(claim.deliveredAt)} — {claim.traysCount} {pluralizeTrays(claim.traysCount)} rescued
         </div>
       )}
     </div>
@@ -229,102 +205,22 @@ export default function BatchCard({
   busyAction,
   cardRef,
 }) {
-  const [selectedQtyByItem, setSelectedQtyByItem] = useState({});
-
-  const status = batch.status || "OPEN";
+  const status = batch.status || BATCH_STATUS.OPEN;
   const activeVolunteer = volunteerId.trim();
   const itemsList = Array.isArray(batch.itemsList) ? batch.itemsList : [];
   const claimsList = Array.isArray(batch.claimsList) ? batch.claimsList : [];
-  const mapsUrl = hasValidCoords(batch)
-    ? buildMapsDirectionsUrl(batch.lat, batch.lng)
-    : null;
+  const mapsUrl = hasValidCoords(batch) ? buildMapsDirectionsUrl(batch.lat, batch.lng) : null;
+  const myClaims = activeVolunteer ? claimsList.filter((c) => c.volunteerId === activeVolunteer) : [];
+  const otherClaims = claimsList.filter((c) => c.volunteerId !== activeVolunteer && OTHER_CLAIM_VISIBLE.has(c.status));
 
-  const canPartialClaim =
-    !batch.isLegacy &&
-    !batch.expired &&
-    Number(batch.traysAvailable ?? 0) > 0 &&
-    status !== "EXPIRED" &&
-    status !== "DELIVERED";
-
-  // Clamp user-selected quantities dynamically against live server traysAvailable
-  const clampedSelection = {};
-  let selectedTotal = 0;
-  for (const dish of itemsList) {
-    const rawQty = selectedQtyByItem[dish.itemId] ?? 0;
-    const clamped = Math.max(0, Math.min(rawQty, Number(dish.traysAvailable ?? 0)));
-    clampedSelection[dish.itemId] = clamped;
-    selectedTotal += clamped;
-  }
-
-  const updateDishQty = (itemId, maxAvail, delta) => {
-    setSelectedQtyByItem((prev) => {
-      const current = Math.max(0, Math.min(prev[itemId] ?? 0, maxAvail));
-      const next = Math.max(0, Math.min(current + delta, maxAvail));
-      return { ...prev, [itemId]: next };
-    });
-  };
-
-  const selectAllRemaining = () => {
-    const next = {};
-    for (const dish of itemsList) {
-      next[dish.itemId] = Number(dish.traysAvailable ?? 0);
-    }
-    setSelectedQtyByItem(next);
-  };
-
-  const clearSelection = () => {
-    setSelectedQtyByItem({});
-  };
-
-  const handleClaimSelected = async () => {
-    const requestedItems = itemsList
-      .map((dish) => ({
-        itemId: dish.itemId,
-        qty: clampedSelection[dish.itemId] || 0,
-      }))
-      .filter((entry) => entry.qty > 0);
-    if (requestedItems.length === 0) {
-      return;
-    }
-    const ok = await onClaim(batch.batchId, requestedItems);
-    if (ok) {
-      setSelectedQtyByItem({});
-    }
-  };
-
-  const myClaims = activeVolunteer
-    ? claimsList.filter((c) => c.volunteerId === activeVolunteer)
-    : [];
-  const otherClaims = claimsList.filter(
-    (c) =>
-      c.volunteerId !== activeVolunteer &&
-      (c.status === "CLAIMED" ||
-        c.status === "CHECKED_IN" ||
-        c.status === "DELIVERED")
-  );
-
-  const safetyRemainingMs =
-    typeof batch.expiresAt === "number" ? batch.expiresAt - nowMs : null;
-  const safetyRatio = computeRemainingRatio(batch.createdAt, batch.expiresAt, nowMs);
-  const safetyCritical =
-    safetyRemainingMs !== null &&
-    (batch.demoMode ? safetyRemainingMs <= 30000 : safetyRemainingMs <= 10 * 60 * 1000);
-  const safetyUrgent =
-    !safetyCritical &&
-    safetyRemainingMs !== null &&
-    (batch.demoMode ? safetyRemainingMs <= 60000 : safetyRemainingMs <= 25 * 60 * 1000);
-
-  const showSafetyTimer =
-    !batch.expired &&
-    (status === "OPEN" || status === "PARTIALLY_CLAIMED" || status === "CLAIMED") &&
-    safetyRemainingMs !== null;
-
-  const stopProp = (event) => event.stopPropagation();
+  const safetyMs = typeof batch.expiresAt === "number" ? batch.expiresAt - nowMs : null;
+  const urgency = getSafetyUrgency(safetyMs, batch.demoMode);
+  const stopProp = (e) => e.stopPropagation();
 
   return (
     <article
       ref={cardRef}
-      className={`batch-card batch-card--${status} ${isSelected ? "batch-card--selected" : ""}`}
+      className={`batch-card batch-card--${status}${isSelected ? " batch-card--selected" : ""}`}
       onClick={() => onSelect?.(batch.batchId)}
     >
       <div className="batch-card__header">
@@ -332,168 +228,46 @@ export default function BatchCard({
           <h3 className="batch-card__venue">{batch.venueName}</h3>
           <div className="batch-card__meta">
             <span>{batch.location || "Location pin set on map"}</span>
-            {distanceKm !== null && (
-              <span className="batch-card__distance">{formatDistance(distanceKm)}</span>
-            )}
+            {distanceKm !== null && <span className="batch-card__distance">{formatDistance(distanceKm)}</span>}
           </div>
         </div>
         <div className="batch-card__badges">
           {batch.demoMode && <span className="demo-tag">DEMO</span>}
-          <span className={`status-badge status-badge--${status}`}>
-            {STATUS_LABELS[status] || status}
-          </span>
+          <span className={`status-badge status-badge--${status}`}>{formatStatusLabel(status)}</span>
         </div>
       </div>
 
       <div className="batch-card__summary-row">
         <p className="batch-card__food">{batch.foodSummary}</p>
-        <span className="batch-card__trays">
-          {batch.traysAvailable ?? 0} / {batch.traysTotal ?? 0} left
-        </span>
+        <span className="batch-card__trays">{batch.traysAvailable ?? 0} / {batch.traysTotal ?? 0} left</span>
       </div>
 
-      {showSafetyTimer && (
+      {isExpiringCandidate(batch) && safetyMs !== null && (
         <div className="batch-timers">
-          <div
-            className={`timer-block ${
-              safetyCritical
-                ? "timer-block--critical"
-                : safetyUrgent
-                  ? "timer-block--urgent"
-                  : ""
-            }`}
-          >
+          <div className={`timer-block${urgency === "normal" ? "" : ` timer-block--${urgency}`}`}>
             <div className="timer-block__row">
               <span className="timer-block__label">Food Safety Window</span>
-              <span className="timer-block__value">
-                {formatCountdown(safetyRemainingMs)}
-              </span>
+              <span className="timer-block__value">{formatCountdown(safetyMs)}</span>
             </div>
             <div className="timer-bar">
               <div
-                className={`timer-bar__fill ${
-                  safetyCritical
-                    ? "timer-bar__fill--critical"
-                    : safetyUrgent
-                      ? "timer-bar__fill--urgent"
-                      : ""
-                }`}
-                style={{ transform: `scaleX(${safetyRatio})` }}
+                className={`timer-bar__fill${urgency === "normal" ? "" : ` timer-bar__fill--${urgency}`}`}
+                style={{ transform: `scaleX(${computeRemainingRatio(batch.createdAt, batch.expiresAt, nowMs)})` }}
               />
             </div>
           </div>
         </div>
       )}
 
-      {canPartialClaim && (
-        <div className="dish-selector" onClick={stopProp}>
-          <div className="dish-selector__head">
-            <span className="dish-selector__title">Select Trays to Claim</span>
-            <div className="dish-selector__quick">
-              <button
-                type="button"
-                className="text-link-btn"
-                onClick={selectAllRemaining}
-                disabled={Boolean(busyAction)}
-              >
-                All Remaining
-              </button>
-              {selectedTotal > 0 && (
-                <button
-                  type="button"
-                  className="text-link-btn"
-                  onClick={clearSelection}
-                  disabled={Boolean(busyAction)}
-                >
-                  Clear
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="dish-rows">
-            {itemsList.map((dish) => {
-              const avail = Number(dish.traysAvailable ?? 0);
-              const qty = clampedSelection[dish.itemId] ?? 0;
-              return (
-                <div
-                  key={dish.itemId}
-                  className={`dish-row ${avail === 0 ? "dish-row--empty" : ""}`}
-                >
-                  <div className="dish-row__info">
-                    <div className="dish-row__name">{dish.name}</div>
-                    <div className="dish-row__stock">
-                      {avail} / {dish.traysTotal} left
-                    </div>
-                  </div>
-                  <div className="qty-stepper">
-                    <button
-                      type="button"
-                      className="qty-stepper__btn"
-                      onClick={() => updateDishQty(dish.itemId, avail, -1)}
-                      disabled={qty <= 0 || Boolean(busyAction)}
-                      aria-label={`Decrease ${dish.name}`}
-                    >
-                      -
-                    </button>
-                    <span className="qty-stepper__val">{qty}</span>
-                    <button
-                      type="button"
-                      className="qty-stepper__btn"
-                      onClick={() => updateDishQty(dish.itemId, avail, 1)}
-                      disabled={qty >= avail || Boolean(busyAction)}
-                      aria-label={`Increase ${dish.name}`}
-                    >
-                      +
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="batch-actions">
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={!activeVolunteer || selectedTotal === 0 || Boolean(busyAction)}
-              onClick={handleClaimSelected}
-            >
-              {busyAction === "claim"
-                ? "Claiming..."
-                : `Claim Selected (${selectedTotal} ${selectedTotal === 1 ? "tray" : "trays"})`}
-            </button>
-            {mapsUrl && (
-              <a
-                href={mapsUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn btn-secondary"
-              >
-                Navigate
-              </a>
-            )}
-          </div>
-        </div>
+      {isPickableBatch(batch) && (
+        <DishClaimSelector batchId={batch.batchId} itemsList={itemsList} activeVolunteer={activeVolunteer} mapsUrl={mapsUrl} busyAction={busyAction} onClaim={onClaim} />
       )}
 
       {myClaims.length > 0 && (
         <div className="claims-group" onClick={stopProp}>
-          <span className="claims-group__title">
-            Your Claims ({myClaims.length})
-          </span>
+          <span className="claims-group__title">Your Claims ({myClaims.length})</span>
           {myClaims.map((claim) => (
-            <VolunteerClaimPanel
-              key={claim.claimId}
-              batch={batch}
-              claim={claim}
-              nowMs={nowMs}
-              mapsUrl={mapsUrl}
-              busyAction={busyAction}
-              onCancel={onCancel}
-              onCheckin={onCheckin}
-              onDeliver={onDeliver}
-            />
+            <VolunteerClaimPanel key={claim.claimId} batch={batch} claim={claim} nowMs={nowMs} mapsUrl={mapsUrl} busyAction={busyAction} onCancel={onCancel} onCheckin={onCheckin} onDeliver={onDeliver} />
           ))}
         </div>
       )}
@@ -502,21 +276,14 @@ export default function BatchCard({
         <div className="claims-group" onClick={stopProp}>
           <span className="claims-group__title">Other Volunteers&apos; Pickups</span>
           <div className="other-claims-list">
-            {otherClaims.map((claim) => {
-              const otherLeft =
-                claim.status === "CLAIMED" && typeof claim.claimExpiresAt === "number"
-                  ? claim.claimExpiresAt - nowMs
-                  : null;
+            {otherClaims.map((c) => {
+              const left = c.status === CLAIM_STATUS.CLAIMED && typeof c.claimExpiresAt === "number" ? c.claimExpiresAt - nowMs : null;
               return (
-                <span key={claim.claimId} className="other-claim-pill">
-                  <span className="other-claim-pill__vol">{claim.volunteerId}</span>
-                  <span>{formatClaimDishes(claim)}</span>
-                  <span className={`status-badge status-badge--${claim.status}`}>
-                    {STATUS_LABELS[claim.status] || claim.status}
-                  </span>
-                  {otherLeft !== null && (
-                    <span className="mono">{formatCountdown(otherLeft)}</span>
-                  )}
+                <span key={c.claimId} className="other-claim-pill">
+                  <span className="other-claim-pill__vol">{c.volunteerId}</span>
+                  <span>{formatClaimDishes(c)}</span>
+                  <span className={`status-badge status-badge--${c.status}`}>{formatStatusLabel(c.status)}</span>
+                  {left !== null && <span className="mono">{formatCountdown(left)}</span>}
                 </span>
               );
             })}
@@ -524,27 +291,17 @@ export default function BatchCard({
         </div>
       )}
 
-      {batch.isLegacy && (
-        <div className="batch-notice batch-notice--expired" style={{ marginTop: "8px" }}>
-          Legacy single-item batch (read-only) — status: {status}
+      {batch.isLegacy && <div className="batch-notice batch-notice--expired">Legacy single-item batch (read-only) — status: {status}</div>}
+      {!batch.isLegacy && status === BATCH_STATUS.DELIVERED && !myClaims.length && (
+        <div className="batch-notice batch-notice--delivered">All {batch.traysDelivered} trays rescued and delivered</div>
+      )}
+      {!batch.isLegacy && (status === BATCH_STATUS.EXPIRED || status === BATCH_STATUS.PARTIALLY_DELIVERED) && !myClaims.length && (
+        <div className="batch-notice batch-notice--expired">
+          {status === BATCH_STATUS.PARTIALLY_DELIVERED
+            ? `${batch.traysDelivered} / ${batch.traysTotal} trays rescued before food safety window closed`
+            : "Food safety window closed — unavailable for pickup"}
         </div>
       )}
-
-      {!batch.isLegacy && status === "DELIVERED" && myClaims.length === 0 && (
-        <div className="batch-notice batch-notice--delivered" style={{ marginTop: "8px" }}>
-          All {batch.traysDelivered} trays rescued and delivered
-        </div>
-      )}
-
-      {!batch.isLegacy &&
-        (status === "EXPIRED" || status === "PARTIALLY_DELIVERED") &&
-        myClaims.length === 0 && (
-          <div className="batch-notice batch-notice--expired" style={{ marginTop: "8px" }}>
-            {status === "PARTIALLY_DELIVERED"
-              ? `${batch.traysDelivered} / ${batch.traysTotal} trays rescued before food safety window closed`
-              : "Food safety window closed — unavailable for pickup"}
-          </div>
-        )}
 
       <AuditTrailAccordion history={batch.history} />
     </article>

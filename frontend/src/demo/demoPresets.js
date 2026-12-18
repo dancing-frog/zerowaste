@@ -6,10 +6,7 @@ export const DEMO_PRESETS = [
     location: "Gate 3, Chhatarpur Mandir Road, New Delhi",
     lat: 28.504126,
     lng: 77.184612,
-    items: [
-      { name: "Shahi Paneer", traysTotal: 12 },
-      { name: "Dal Makhani", traysTotal: 4 },
-    ],
+    items: [{ name: "Shahi Paneer", traysTotal: 12 }, { name: "Dal Makhani", traysTotal: 4 }],
     safetyMinutes: 90,
   },
   {
@@ -19,11 +16,7 @@ export const DEMO_PRESETS = [
     location: "Outer Circle Block M, Connaught Place, New Delhi",
     lat: 28.631451,
     lng: 77.219684,
-    items: [
-      { name: "Veg Biryani", traysTotal: 10 },
-      { name: "Malai Kofta", traysTotal: 6 },
-      { name: "Gulab Jamun", traysTotal: 4 },
-    ],
+    items: [{ name: "Veg Biryani", traysTotal: 10 }, { name: "Malai Kofta", traysTotal: 6 }, { name: "Gulab Jamun", traysTotal: 4 }],
     safetyMinutes: 90,
   },
   {
@@ -33,11 +26,7 @@ export const DEMO_PRESETS = [
     location: "Sector 10 Wedding Enclave, Dwarka, New Delhi",
     lat: 28.581942,
     lng: 77.058814,
-    items: [
-      { name: "Kadhai Paneer", traysTotal: 8 },
-      { name: "Jeera Rice", traysTotal: 6 },
-      { name: "Gajar Halwa", traysTotal: 4 },
-    ],
+    items: [{ name: "Kadhai Paneer", traysTotal: 8 }, { name: "Jeera Rice", traysTotal: 6 }, { name: "Gajar Halwa", traysTotal: 4 }],
     safetyMinutes: 90,
   },
 ];

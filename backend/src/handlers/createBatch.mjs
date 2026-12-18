@@ -1,193 +1,112 @@
 import crypto from "node:crypto";
 import { PutCommand } from "@aws-sdk/lib-dynamodb";
-import { StartExecutionCommand } from "@aws-sdk/client-sfn";
-import { getDdb, getSfn } from "../lib/clients.mjs";
-import { json, errorResponse } from "../lib/response.mjs";
+import { getDdb, publishBatchAlert, startWorkflow } from "../lib/aws.mjs";
 import {
+  BATCH_STATUS,
+  BATCH_TTL_SECONDS,
+  buildFoodSummary,
+  createHistoryEntry,
+  DEFAULT_SAFETY_MINUTES,
+  DEMO_EXPIRY_SECONDS,
+  ENTITY_TYPE_BATCH,
+  errorResponse,
+  formatBatch,
+  HISTORY_EVENT,
+  json,
+  MS_PER_MINUTE,
+  MS_PER_SECOND,
   parseJsonBody,
+  PIN_MAX_EXCLUSIVE,
+  PIN_MIN,
+  pluralizeTrays,
+  SECONDS_PER_MINUTE,
   validateBatchItems,
   validateCoordinates,
-} from "../lib/request.mjs";
-import {
-  buildFoodSummary,
-  formatBatch,
-  historyEntry,
-  publishBatchAlert,
-} from "../lib/batches.mjs";
+} from "../lib/domain.mjs";
 
-function validateInput(body) {
+function validatePayload(body) {
   const errors = [];
-
-  if (typeof body.venueName !== "string" || body.venueName.trim().length === 0) {
-    errors.push("venueName is required and must be a non-empty string");
-  }
-
-  if (body.foodSummary !== undefined && typeof body.foodSummary !== "string") {
-    errors.push("foodSummary must be a string when provided");
-  }
-
-  if (body.location !== undefined && typeof body.location !== "string") {
-    errors.push("location must be a string when provided");
-  }
-
-  if (
-    body.safetyMinutes !== undefined &&
-    (typeof body.safetyMinutes !== "number" ||
-      !Number.isFinite(body.safetyMinutes) ||
-      body.safetyMinutes <= 0)
-  ) {
+  if (typeof body.venueName !== "string" || !body.venueName.trim()) errors.push("venueName is required and must be a non-empty string");
+  if (body.foodSummary !== undefined && typeof body.foodSummary !== "string") errors.push("foodSummary must be a string when provided");
+  if (body.location !== undefined && typeof body.location !== "string") errors.push("location must be a string when provided");
+  if (body.safetyMinutes !== undefined && (typeof body.safetyMinutes !== "number" || !Number.isFinite(body.safetyMinutes) || body.safetyMinutes <= 0)) {
     errors.push("safetyMinutes must be a positive number when provided");
   }
+  if (body.demoMode !== undefined && typeof body.demoMode !== "boolean") errors.push("demoMode must be a boolean when provided");
 
-  if (body.demoMode !== undefined && typeof body.demoMode !== "boolean") {
-    errors.push("demoMode must be a boolean when provided");
-  }
-
-  const itemsResult = validateBatchItems(body.items);
-  if (itemsResult.errors) {
-    errors.push(...itemsResult.errors);
-  }
-
+  const itemsRes = validateBatchItems(body.items);
+  if (itemsRes.errors) errors.push(...itemsRes.errors);
   const coords = validateCoordinates(body.lat, body.lng);
-  if (coords.errors) {
-    errors.push(...coords.errors);
-  }
+  if (coords.errors) errors.push(...coords.errors);
+  if (errors.length) return { errors };
 
-  if (errors.length > 0) {
-    return { errors };
-  }
-
-  const customSummary =
-    typeof body.foodSummary === "string" ? body.foodSummary.trim() : "";
-
+  const customSummary = typeof body.foodSummary === "string" ? body.foodSummary.trim() : "";
   return {
     value: {
       venueName: body.venueName.trim(),
-      foodSummary: customSummary || buildFoodSummary(itemsResult.items),
+      foodSummary: customSummary || buildFoodSummary(itemsRes.items),
       location: (body.location ?? "").trim(),
       lat: coords.lat,
       lng: coords.lng,
-      items: itemsResult.items,
-      traysTotal: itemsResult.totalTrays,
-      safetyMinutes: body.safetyMinutes ?? 90,
+      items: itemsRes.items,
+      traysTotal: itemsRes.totalTrays,
+      safetyMinutes: body.safetyMinutes ?? DEFAULT_SAFETY_MINUTES,
       demoMode: Boolean(body.demoMode ?? false),
     },
   };
 }
 
 export const handler = async (event) => {
-  const { data, error: parseError } = parseJsonBody(event);
-  if (parseError) {
-    return errorResponse(400, parseError);
-  }
-
-  const { value, errors } = validateInput(data);
-  if (errors) {
-    return errorResponse(400, "Invalid batch payload", errors);
-  }
+  const { data, error } = parseJsonBody(event);
+  if (error) return errorResponse(400, error);
+  const { value, errors } = validatePayload(data);
+  if (errors) return errorResponse(400, "Invalid batch payload", errors);
 
   const createdAt = Date.now();
-  const expiresAt = value.demoMode
-    ? createdAt + 90 * 1000
-    : createdAt + value.safetyMinutes * 60 * 1000;
-  const pickupCode = crypto.randomInt(1000, 10000).toString();
-  const ttl = Math.floor(createdAt / 1000) + 7 * 24 * 60 * 60;
-
-  const itemsMap = {};
-  const itemOrder = [];
-  value.items.forEach((dish, idx) => {
-    const itemId = `item_${idx + 1}`;
-    itemOrder.push(itemId);
-    itemsMap[itemId] = {
-      itemId,
-      name: dish.name,
-      traysTotal: dish.traysTotal,
-      traysAvailable: dish.traysTotal,
-    };
-  });
-
-  const item = {
+  const itemOrder = value.items.map((_, i) => `item_${i + 1}`);
+  const items = Object.fromEntries(
+    value.items.map((d, i) => [itemOrder[i], { itemId: itemOrder[i], name: d.name, traysTotal: d.traysTotal, traysAvailable: d.traysTotal }])
+  );
+  const batch = {
     batchId: crypto.randomUUID(),
-    entityType: "BATCH",
+    entityType: ENTITY_TYPE_BATCH,
     venueName: value.venueName,
     foodSummary: value.foodSummary,
     location: value.location,
     lat: value.lat,
     lng: value.lng,
-    items: itemsMap,
+    items,
     itemOrder,
     traysTotal: value.traysTotal,
     traysAvailable: value.traysTotal,
-    status: "OPEN",
+    status: BATCH_STATUS.OPEN,
     expired: false,
-    pickupCode,
+    pickupCode: crypto.randomInt(PIN_MIN, PIN_MAX_EXCLUSIVE).toString(),
     claims: {},
     demoMode: value.demoMode,
     createdAt,
-    expiresAt,
-    ttl,
-    history: [
-      historyEntry(
-        "CREATED",
-        createdAt,
-        value.venueName,
-        `Posted ${value.traysTotal} trays (${value.foodSummary})`
-      ),
-    ],
+    expiresAt: value.demoMode ? createdAt + DEMO_EXPIRY_SECONDS * MS_PER_SECOND : createdAt + value.safetyMinutes * MS_PER_MINUTE,
+    ttl: Math.floor(createdAt / MS_PER_SECOND) + BATCH_TTL_SECONDS,
+    history: [createHistoryEntry({ event: HISTORY_EVENT.CREATED, at: createdAt, actor: value.venueName, note: `Posted ${value.traysTotal} trays (${value.foodSummary})` })],
   };
 
   try {
-    await getDdb().send(
-      new PutCommand({
-        TableName: process.env.TABLE_NAME,
-        Item: item,
-      })
-    );
+    await getDdb().send(new PutCommand({ TableName: process.env.TABLE_NAME, Item: batch }));
   } catch (err) {
     console.error("Failed to save batch to DynamoDB:", err);
     return errorResponse(500, "Failed to create batch");
   }
 
-  const trayLabel = value.traysTotal === 1 ? "tray" : "trays";
   await publishBatchAlert({
-    batch: item,
-    subject: `ZeroWaste Pickup Alert: ${value.venueName} (${value.traysTotal} ${trayLabel})`,
+    batch,
+    subject: `ZeroWaste Pickup Alert: ${value.venueName} (${value.traysTotal} ${pluralizeTrays(value.traysTotal)})`,
     intro: "New food rescue batch available for pickup.",
-    expiryWindow: value.demoMode
-      ? "90 seconds (Demo Mode)"
-      : `${value.safetyMinutes} minutes`,
+    expiryWindow: value.demoMode ? `${DEMO_EXPIRY_SECONDS} seconds (Demo Mode)` : `${value.safetyMinutes} minutes`,
     logContext: "new batch",
   });
 
-  const waitSeconds = item.demoMode
-    ? 90
-    : Math.max(1, Math.ceil(value.safetyMinutes * 60));
+  const waitSeconds = batch.demoMode ? DEMO_EXPIRY_SECONDS : Math.max(1, Math.ceil(value.safetyMinutes * SECONDS_PER_MINUTE));
+  const expiryExecutionArn = await startWorkflow(process.env.EXPIRY_STATE_MACHINE_ARN, { batchId: batch.batchId, waitSeconds }, `expiry:${batch.batchId}`);
 
-  let expiryExecutionArn = null;
-  if (process.env.EXPIRY_STATE_MACHINE_ARN) {
-    try {
-      const exec = await getSfn().send(
-        new StartExecutionCommand({
-          stateMachineArn: process.env.EXPIRY_STATE_MACHINE_ARN,
-          input: JSON.stringify({
-            batchId: item.batchId,
-            waitSeconds,
-          }),
-        })
-      );
-      expiryExecutionArn = exec.executionArn ?? null;
-    } catch (err) {
-      console.error(
-        `Failed to start expiry state machine for batch ${item.batchId}:`,
-        err
-      );
-    }
-  } else {
-    console.error("EXPIRY_STATE_MACHINE_ARN is not configured");
-  }
-
-  return json(201, {
-    batch: formatBatch(item, { includeHostFields: true }),
-    expiryExecutionArn,
-  });
+  return json(201, { batch: formatBatch(batch, { includeHostFields: true }), expiryExecutionArn });
 };

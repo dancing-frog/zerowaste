@@ -1,63 +1,48 @@
 import { QueryCommand } from "@aws-sdk/lib-dynamodb";
-import { getDdb } from "../lib/clients.mjs";
-import { json, errorResponse } from "../lib/response.mjs";
-import { formatBatch } from "../lib/batches.mjs";
+import { getDdb } from "../lib/aws.mjs";
+import {
+  DEFAULT_LIST_LIMIT,
+  ENTITY_TYPE_BATCH,
+  errorResponse,
+  formatBatch,
+  GSI_BATCHES_BY_CREATED_AT,
+  json,
+  MAX_LIST_LIMIT,
+} from "../lib/domain.mjs";
 
-function parseLimit(rawLimit) {
-  if (rawLimit === undefined || rawLimit === "") {
-    return { limit: 50 };
-  }
-  if (typeof rawLimit !== "string" || !/^\d+$/.test(rawLimit.trim())) {
-    return { error: "limit query parameter must be a positive integer" };
-  }
-  const parsed = Number.parseInt(rawLimit.trim(), 10);
-  if (parsed < 1) {
-    return { error: "limit query parameter must be at least 1" };
-  }
-  return { limit: Math.min(100, parsed) };
+function parseLimit(raw) {
+  if (raw === undefined || raw === "") return { limit: DEFAULT_LIST_LIMIT };
+  if (typeof raw !== "string" || !/^\d+$/.test(raw.trim())) return { error: "limit query parameter must be a positive integer" };
+  const n = Number.parseInt(raw.trim(), 10);
+  return n < 1 ? { error: "limit query parameter must be at least 1" } : { limit: Math.min(MAX_LIST_LIMIT, n) };
 }
 
 export const handler = async (event) => {
   const qs = event?.queryStringParameters || {};
-  const { limit, error: limitError } = parseLimit(qs.limit);
-  if (limitError) {
-    return errorResponse(400, limitError);
-  }
+  const { limit, error } = parseLimit(qs.limit);
+  if (error) return errorResponse(400, error);
 
   const includeHostFields = qs.includeHostFields === "true";
-
   try {
-    const rawItems = [];
-    let exclusiveStartKey;
-
+    const items = [];
+    let ExclusiveStartKey;
     do {
-      const remaining = limit - rawItems.length;
-      const response = await getDdb().send(
+      const res = await getDdb().send(
         new QueryCommand({
           TableName: process.env.TABLE_NAME,
-          IndexName: "BatchesByCreatedAt",
+          IndexName: GSI_BATCHES_BY_CREATED_AT,
           KeyConditionExpression: "entityType = :et",
-          ExpressionAttributeValues: { ":et": "BATCH" },
+          ExpressionAttributeValues: { ":et": ENTITY_TYPE_BATCH },
           ScanIndexForward: false,
-          Limit: remaining,
-          ExclusiveStartKey: exclusiveStartKey,
+          Limit: limit - items.length,
+          ExclusiveStartKey,
         })
       );
+      if (res.Items) items.push(...res.Items);
+      ExclusiveStartKey = res.LastEvaluatedKey;
+    } while (ExclusiveStartKey && items.length < limit);
 
-      if (response.Items) {
-        rawItems.push(...response.Items);
-      }
-
-      exclusiveStartKey = response.LastEvaluatedKey;
-    } while (exclusiveStartKey && rawItems.length < limit);
-
-    const now = Date.now();
-    return json(200, {
-      serverTime: now,
-      batches: rawItems.map((item) =>
-        formatBatch(item, { includeHostFields, now })
-      ),
-    });
+    return json(200, { serverTime: Date.now(), batches: items.map((item) => formatBatch(item, { includeHostFields })) });
   } catch (err) {
     console.error("Failed to query batches from DynamoDB:", err);
     return errorResponse(500, "Failed to list batches");

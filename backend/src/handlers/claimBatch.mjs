@@ -1,261 +1,124 @@
 import crypto from "node:crypto";
 import { UpdateCommand } from "@aws-sdk/lib-dynamodb";
-import { StartExecutionCommand } from "@aws-sdk/client-sfn";
-import { getDdb, getSfn } from "../lib/clients.mjs";
-import { json, errorResponse } from "../lib/response.mjs";
-import { parseVolunteerAction, validateClaimItems } from "../lib/request.mjs";
+import { getDdb, inspectBatchOnConflict, startWorkflow } from "../lib/aws.mjs";
 import {
-  formatBatch,
-  getBatchConsistent,
-  historyEntry,
-} from "../lib/batches.mjs";
+  BATCH_STATUS,
+  CLAIM_ID_HEX_LEN,
+  CLAIM_STATUS,
+  createHistoryEntry,
+  DEMO_NOSHOW_SECONDS,
+  errorResponse,
+  formatVolunteerClaimPayload,
+  HISTORY_EVENT,
+  isBatchExpired,
+  isMultiItemBatch,
+  json,
+  MS_PER_SECOND,
+  parseVolunteerAction,
+  STANDARD_NOSHOW_SECONDS,
+  validateClaimItems,
+} from "../lib/domain.mjs";
 
-export const handler = async (event) => {
-  const { batchId, volunteerId, data, error: inputError } =
-    parseVolunteerAction(event);
-  if (inputError) {
-    return errorResponse(400, inputError);
-  }
-
-  const {
-    items: normalizedItems,
-    totalQty,
-    error: itemsError,
-  } = validateClaimItems(data.items);
-  if (itemsError) {
-    return errorResponse(400, itemsError);
-  }
-
-  const now = Date.now();
-  const claimId = `clm_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
-  const claimedItemsMap = {};
-  for (const req of normalizedItems) {
-    claimedItemsMap[req.itemId] = req.qty;
-  }
-
-  const newClaim = {
-    claimId,
-    volunteerId,
-    items: claimedItemsMap,
-    traysCount: totalQty,
-    status: "CLAIMED",
-    claimedAt: now,
-    claimExpiresAt: null,
-    checkedInAt: null,
-    deliveredAt: null,
-    cancelledAt: null,
-    releasedAt: null,
-  };
-
-  const exprNames = {
-    "#items": "items",
-    "#claims": "claims",
-    "#claimId": claimId,
-    "#expired": "expired",
-    "#h": "history",
-  };
-
-  const itemSummary = normalizedItems
-    .map((req) => `${req.qty}x ${req.itemId}`)
-    .join(", ");
-
-  const exprValues = {
+function buildClaimCommand({ batchId, claimId, volunteerId, items, totalQty, now }) {
+  const names = { "#items": "items", "#claims": "claims", "#claimId": claimId, "#expired": "expired", "#h": "history" };
+  const summary = items.map((r) => `${r.qty}x ${r.itemId}`).join(", ");
+  const values = {
     ":true": true,
     ":now": now,
-    ":totalReqQty": totalQty,
-    ":newClaim": newClaim,
+    ":totalQty": totalQty,
     ":emptyList": [],
-    ":historyEntry": [
-      historyEntry(
-        "CLAIMED",
-        now,
-        volunteerId,
-        `${volunteerId} claimed ${totalQty} trays (${itemSummary}) [${claimId}]`
-      ),
-    ],
+    ":newClaim": {
+      claimId,
+      volunteerId,
+      items: Object.fromEntries(items.map((r) => [r.itemId, r.qty])),
+      traysCount: totalQty,
+      status: CLAIM_STATUS.CLAIMED,
+      claimedAt: now,
+      claimExpiresAt: null,
+      checkedInAt: null,
+      deliveredAt: null,
+      cancelledAt: null,
+      releasedAt: null,
+    },
+    ":historyEntry": [createHistoryEntry({ event: HISTORY_EVENT.CLAIMED, at: now, actor: volunteerId, note: `${volunteerId} claimed ${totalQty} trays (${summary}) [${claimId}]` })],
   };
+  const conds = ["attribute_exists(batchId)", "#expired <> :true", "expiresAt > :now", "traysAvailable >= :totalQty", "attribute_not_exists(#claims.#claimId)"];
+  const sets = ["traysAvailable = traysAvailable - :totalQty", "#claims.#claimId = :newClaim", "#h = list_append(if_not_exists(#h, :emptyList), :historyEntry)"];
 
-  const conditionParts = [
-    "attribute_exists(batchId)",
-    "#expired <> :true",
-    "expiresAt > :now",
-    "traysAvailable >= :totalReqQty",
-    "attribute_not_exists(#claims.#claimId)",
-  ];
-
-  const setParts = [
-    "traysAvailable = traysAvailable - :totalReqQty",
-    "#claims.#claimId = :newClaim",
-    "#h = list_append(if_not_exists(#h, :emptyList), :historyEntry)",
-  ];
-
-  normalizedItems.forEach((req, idx) => {
-    const nameKey = `#i${idx}`;
-    const qtyKey = `:q${idx}`;
-    exprNames[nameKey] = req.itemId;
-    exprValues[qtyKey] = req.qty;
-    conditionParts.push(
-      `attribute_exists(#items.${nameKey})`,
-      `#items.${nameKey}.traysAvailable >= ${qtyKey}`
-    );
-    setParts.push(
-      `#items.${nameKey}.traysAvailable = #items.${nameKey}.traysAvailable - ${qtyKey}`
-    );
+  items.forEach((req, i) => {
+    names[`#i${i}`] = req.itemId;
+    values[`:q${i}`] = req.qty;
+    conds.push(`attribute_exists(#items.#i${i})`, `#items.#i${i}.traysAvailable >= :q${i}`);
+    sets.push(`#items.#i${i}.traysAvailable = #items.#i${i}.traysAvailable - :q${i}`);
   });
 
-  const ddb = getDdb();
+  return new UpdateCommand({
+    TableName: process.env.TABLE_NAME,
+    Key: { batchId },
+    UpdateExpression: `SET ${sets.join(", ")}`,
+    ConditionExpression: conds.join(" AND "),
+    ExpressionAttributeNames: names,
+    ExpressionAttributeValues: values,
+    ReturnValues: "ALL_NEW",
+  });
+}
+
+export const handler = async (event) => {
+  const { batchId, volunteerId, data, error } = parseVolunteerAction(event);
+  if (error) return errorResponse(400, error);
+  const { items, totalQty, error: itemsError } = validateClaimItems(data.items);
+  if (itemsError) return errorResponse(400, itemsError);
+
+  const now = Date.now();
+  const claimId = `clm_${crypto.randomUUID().replace(/-/g, "").slice(0, CLAIM_ID_HEX_LEN)}`;
 
   try {
-    const result = await ddb.send(
-      new UpdateCommand({
-        TableName: process.env.TABLE_NAME,
-        Key: { batchId },
-        UpdateExpression: `SET ${setParts.join(", ")}`,
-        ConditionExpression: conditionParts.join(" AND "),
-        ExpressionAttributeNames: exprNames,
-        ExpressionAttributeValues: exprValues,
-        ReturnValues: "ALL_NEW",
-      })
-    );
-
-    let updatedBatch = result.Attributes;
-    const waitSeconds = Boolean(updatedBatch.demoMode) ? 20 : 900;
-    const claimExpiresAt = now + waitSeconds * 1000;
+    let updated = (await getDdb().send(buildClaimCommand({ batchId, claimId, volunteerId, items, totalQty, now }))).Attributes;
+    const waitSeconds = updated.demoMode ? DEMO_NOSHOW_SECONDS : STANDARD_NOSHOW_SECONDS;
 
     try {
-      const claimExpiryResult = await ddb.send(
-        new UpdateCommand({
-          TableName: process.env.TABLE_NAME,
-          Key: { batchId },
-          UpdateExpression: "SET #claims.#claimId.claimExpiresAt = :claimExpiresAt",
-          ConditionExpression:
-            "attribute_exists(#claims.#claimId) AND #claims.#claimId.#s = :claimed",
-          ExpressionAttributeNames: {
-            "#claims": "claims",
-            "#claimId": claimId,
-            "#s": "status",
-          },
-          ExpressionAttributeValues: {
-            ":claimExpiresAt": claimExpiresAt,
-            ":claimed": "CLAIMED",
-          },
-          ReturnValues: "ALL_NEW",
-        })
-      );
-      updatedBatch = claimExpiryResult.Attributes;
-    } catch (claimExpiryErr) {
-      if (claimExpiryErr?.name !== "ConditionalCheckFailedException") {
-        console.error(
-          `Failed to set claimExpiresAt for claim ${claimId} on batch ${batchId}:`,
-          claimExpiryErr
-        );
-      }
-    }
-
-    let noShowExecutionArn = null;
-    if (process.env.NOSHOW_STATE_MACHINE_ARN) {
-      try {
-        const exec = await getSfn().send(
-          new StartExecutionCommand({
-            stateMachineArn: process.env.NOSHOW_STATE_MACHINE_ARN,
-            input: JSON.stringify({
-              batchId,
-              claimId,
-              volunteerId,
-              claimedAt: now,
-              claimedItems: normalizedItems,
-              traysCount: totalQty,
-              waitSeconds,
-            }),
+      updated = (
+        await getDdb().send(
+          new UpdateCommand({
+            TableName: process.env.TABLE_NAME,
+            Key: { batchId },
+            UpdateExpression: "SET #claims.#claimId.claimExpiresAt = :exp",
+            ConditionExpression: "attribute_exists(#claims.#claimId) AND #claims.#claimId.#s = :claimed",
+            ExpressionAttributeNames: { "#claims": "claims", "#claimId": claimId, "#s": "status" },
+            ExpressionAttributeValues: { ":exp": now + waitSeconds * MS_PER_SECOND, ":claimed": CLAIM_STATUS.CLAIMED },
+            ReturnValues: "ALL_NEW",
           })
-        );
-        noShowExecutionArn = exec.executionArn ?? null;
-      } catch (sfnErr) {
-        console.error(
-          `Failed to start no-show state machine for claim ${claimId} on batch ${batchId}:`,
-          sfnErr
-        );
-      }
-    } else {
-      console.error("NOSHOW_STATE_MACHINE_ARN is not configured");
+        )
+      ).Attributes;
+    } catch (expErr) {
+      if (expErr?.name !== "ConditionalCheckFailedException") console.error(`Failed to set claimExpiresAt for ${claimId}:`, expErr);
     }
 
-    const formattedBatch = formatBatch(updatedBatch, {
-      includeHostFields: false,
-    });
-    const claim =
-      formattedBatch.claimsList.find((c) => c.claimId === claimId) ||
-      updatedBatch.claims?.[claimId];
+    const noShowExecutionArn = await startWorkflow(
+      process.env.NOSHOW_STATE_MACHINE_ARN,
+      { batchId, claimId, volunteerId, claimedAt: now, claimedItems: items, traysCount: totalQty, waitSeconds },
+      `noshow:${claimId}`
+    );
 
-    return json(200, {
-      batch: formattedBatch,
-      claim,
-      noShowExecutionArn,
-    });
+    return json(200, { ...formatVolunteerClaimPayload(updated, claimId), noShowExecutionArn });
   } catch (err) {
     if (err?.name !== "ConditionalCheckFailedException") {
       console.error(`Failed to claim batch ${batchId}:`, err);
       return errorResponse(500, "Failed to claim batch");
     }
-
-    try {
-      const item = await getBatchConsistent(batchId);
-      if (!item) {
-        return errorResponse(404, "Batch not found");
+    return inspectBatchOnConflict(batchId, "claim", (item) => {
+      if (!isMultiItemBatch(item)) return json(409, { error: "Legacy batch does not support multi-item partial claims", currentStatus: item.status });
+      if (isBatchExpired(item, now)) return json(409, { error: "Batch has expired", currentStatus: BATCH_STATUS.EXPIRED, expiresAt: item.expiresAt });
+      const unknown = items.map((r) => r.itemId).filter((id) => !item.items[id]);
+      if (unknown.length) return errorResponse(400, `Unknown itemId: ${unknown.join(", ")}`);
+      const shortages = items
+        .filter((r) => Number(item.items[r.itemId]?.traysAvailable ?? 0) < r.qty)
+        .map((r) => ({ itemId: r.itemId, name: item.items[r.itemId].name, requested: r.qty, available: Number(item.items[r.itemId].traysAvailable ?? 0) }));
+      if (shortages.length) {
+        const msg = shortages.map((s) => `${s.name} (requested ${s.requested}, available ${s.available})`).join("; ");
+        return json(409, { error: `Insufficient trays for ${msg}`, details: { shortages } });
       }
-
-      if (!item.items || typeof item.items !== "object" || Array.isArray(item.items)) {
-        return json(409, {
-          error: "Legacy batch does not support multi-item partial claims",
-          currentStatus: item.status,
-        });
-      }
-
-      if (item.expired === true || item.expiresAt <= now) {
-        return json(409, {
-          error: "Batch has expired",
-          currentStatus: "EXPIRED",
-          expiresAt: item.expiresAt,
-        });
-      }
-
-      const unknownIds = normalizedItems
-        .map((req) => req.itemId)
-        .filter((id) => !item.items[id]);
-      if (unknownIds.length > 0) {
-        return errorResponse(400, `Unknown itemId: ${unknownIds.join(", ")}`);
-      }
-
-      const shortages = normalizedItems
-        .filter((req) => Number(item.items[req.itemId]?.traysAvailable ?? 0) < req.qty)
-        .map((req) => ({
-          itemId: req.itemId,
-          name: item.items[req.itemId].name,
-          requested: req.qty,
-          available: Number(item.items[req.itemId].traysAvailable ?? 0),
-        }));
-
-      if (shortages.length > 0) {
-        const summary = shortages
-          .map(
-            (s) => `${s.name} (requested ${s.requested}, available ${s.available})`
-          )
-          .join("; ");
-        return json(409, {
-          error: `Insufficient trays for ${summary}`,
-          details: { shortages },
-        });
-      }
-
-      return json(409, {
-        error: "Batch trays are no longer available for this claim",
-      });
-    } catch (lookupErr) {
-      console.error(
-        `Failed to inspect batch ${batchId} after claim conflict:`,
-        lookupErr
-      );
-      return errorResponse(500, "Failed to verify batch state");
-    }
+      return json(409, { error: "Batch trays are no longer available for this claim" });
+    });
   }
 };
