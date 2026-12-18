@@ -131,6 +131,10 @@
   background-color: var(--amber);
 }
 
+.zw-pin--PARTIALLY_CLAIMED {
+  background-color: var(--terracotta);
+}
+
 .zw-pin--CLAIMED {
   background-color: var(--royal);
 }
@@ -139,6 +143,7 @@
   background-color: var(--teal);
 }
 
+.zw-pin--PARTIALLY_DELIVERED,
 .zw-pin--DELIVERED {
   background-color: var(--emerald);
 }

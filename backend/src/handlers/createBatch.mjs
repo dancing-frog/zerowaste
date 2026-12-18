@@ -3,8 +3,17 @@ import { PutCommand } from "@aws-sdk/lib-dynamodb";
 import { StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { getDdb, getSfn } from "../lib/clients.mjs";
 import { json, errorResponse } from "../lib/response.mjs";
-import { parseJsonBody, validateCoordinates } from "../lib/request.mjs";
-import { historyEntry, publishBatchAlert } from "../lib/batches.mjs";
+import {
+  parseJsonBody,
+  validateBatchItems,
+  validateCoordinates,
+} from "../lib/request.mjs";
+import {
+  buildFoodSummary,
+  formatBatch,
+  historyEntry,
+  publishBatchAlert,
+} from "../lib/batches.mjs";
 
 function validateInput(body) {
   const errors = [];
@@ -13,23 +22,12 @@ function validateInput(body) {
     errors.push("venueName is required and must be a non-empty string");
   }
 
-  if (
-    typeof body.foodSummary !== "string" ||
-    body.foodSummary.trim().length === 0
-  ) {
-    errors.push("foodSummary is required and must be a non-empty string");
+  if (body.foodSummary !== undefined && typeof body.foodSummary !== "string") {
+    errors.push("foodSummary must be a string when provided");
   }
 
   if (body.location !== undefined && typeof body.location !== "string") {
     errors.push("location must be a string when provided");
-  }
-
-  if (
-    typeof body.traysTotal !== "number" ||
-    !Number.isInteger(body.traysTotal) ||
-    body.traysTotal < 1
-  ) {
-    errors.push("traysTotal is required and must be a positive integer >= 1");
   }
 
   if (
@@ -45,6 +43,11 @@ function validateInput(body) {
     errors.push("demoMode must be a boolean when provided");
   }
 
+  const itemsResult = validateBatchItems(body.items);
+  if (itemsResult.errors) {
+    errors.push(...itemsResult.errors);
+  }
+
   const coords = validateCoordinates(body.lat, body.lng);
   if (coords.errors) {
     errors.push(...coords.errors);
@@ -54,14 +57,18 @@ function validateInput(body) {
     return { errors };
   }
 
+  const customSummary =
+    typeof body.foodSummary === "string" ? body.foodSummary.trim() : "";
+
   return {
     value: {
       venueName: body.venueName.trim(),
-      foodSummary: body.foodSummary.trim(),
+      foodSummary: customSummary || buildFoodSummary(itemsResult.items),
       location: (body.location ?? "").trim(),
       lat: coords.lat,
       lng: coords.lng,
-      traysTotal: body.traysTotal,
+      items: itemsResult.items,
+      traysTotal: itemsResult.totalTrays,
       safetyMinutes: body.safetyMinutes ?? 90,
       demoMode: Boolean(body.demoMode ?? false),
     },
@@ -86,7 +93,20 @@ export const handler = async (event) => {
   const pickupCode = crypto.randomInt(1000, 10000).toString();
   const ttl = Math.floor(createdAt / 1000) + 7 * 24 * 60 * 60;
 
-  const batch = {
+  const itemsMap = {};
+  const itemOrder = [];
+  value.items.forEach((dish, idx) => {
+    const itemId = `item_${idx + 1}`;
+    itemOrder.push(itemId);
+    itemsMap[itemId] = {
+      itemId,
+      name: dish.name,
+      traysTotal: dish.traysTotal,
+      traysAvailable: dish.traysTotal,
+    };
+  });
+
+  const item = {
     batchId: crypto.randomUUID(),
     entityType: "BATCH",
     venueName: value.venueName,
@@ -94,15 +114,14 @@ export const handler = async (event) => {
     location: value.location,
     lat: value.lat,
     lng: value.lng,
+    items: itemsMap,
+    itemOrder,
     traysTotal: value.traysTotal,
     traysAvailable: value.traysTotal,
     status: "OPEN",
+    expired: false,
     pickupCode,
-    claimedBy: null,
-    claimedAt: null,
-    claimExpiresAt: null,
-    checkedInAt: null,
-    deliveredAt: null,
+    claims: {},
     demoMode: value.demoMode,
     createdAt,
     expiresAt,
@@ -112,7 +131,7 @@ export const handler = async (event) => {
         "CREATED",
         createdAt,
         value.venueName,
-        `Posted ${value.traysTotal} trays`
+        `Posted ${value.traysTotal} trays (${value.foodSummary})`
       ),
     ],
   };
@@ -121,7 +140,7 @@ export const handler = async (event) => {
     await getDdb().send(
       new PutCommand({
         TableName: process.env.TABLE_NAME,
-        Item: batch,
+        Item: item,
       })
     );
   } catch (err) {
@@ -131,7 +150,7 @@ export const handler = async (event) => {
 
   const trayLabel = value.traysTotal === 1 ? "tray" : "trays";
   await publishBatchAlert({
-    batch,
+    batch: item,
     subject: `ZeroWaste Pickup Alert: ${value.venueName} (${value.traysTotal} ${trayLabel})`,
     intro: "New food rescue batch available for pickup.",
     expiryWindow: value.demoMode
@@ -140,7 +159,7 @@ export const handler = async (event) => {
     logContext: "new batch",
   });
 
-  const waitSeconds = batch.demoMode
+  const waitSeconds = item.demoMode
     ? 90
     : Math.max(1, Math.ceil(value.safetyMinutes * 60));
 
@@ -151,7 +170,7 @@ export const handler = async (event) => {
         new StartExecutionCommand({
           stateMachineArn: process.env.EXPIRY_STATE_MACHINE_ARN,
           input: JSON.stringify({
-            batchId: batch.batchId,
+            batchId: item.batchId,
             waitSeconds,
           }),
         })
@@ -159,7 +178,7 @@ export const handler = async (event) => {
       expiryExecutionArn = exec.executionArn ?? null;
     } catch (err) {
       console.error(
-        `Failed to start expiry state machine for batch ${batch.batchId}:`,
+        `Failed to start expiry state machine for batch ${item.batchId}:`,
         err
       );
     }
@@ -167,5 +186,8 @@ export const handler = async (event) => {
     console.error("EXPIRY_STATE_MACHINE_ARN is not configured");
   }
 
-  return json(201, { batch, expiryExecutionArn });
+  return json(201, {
+    batch: formatBatch(item, { includeHostFields: true }),
+    expiryExecutionArn,
+  });
 };

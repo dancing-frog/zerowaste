@@ -9,7 +9,9 @@ const DEFAULT_ZOOM = 11;
 function createBatchDivIcon(batch, isSelected) {
   const status = batch.status || "OPEN";
   const countLabel =
-    status === "OPEN" ? String(batch.traysAvailable ?? batch.traysTotal ?? "") : "";
+    status === "OPEN" || status === "PARTIALLY_CLAIMED"
+      ? String(batch.traysAvailable ?? batch.traysTotal ?? "")
+      : "";
   const selectedClass = isSelected ? " zw-pin--selected" : "";
 
   return L.divIcon({
@@ -262,7 +264,7 @@ export default function DispatchMap({
       <div className="map-legend" aria-label="Map marker legend">
         <span className="map-legend__item">
           <span className="map-legend__swatch map-legend__swatch--OPEN" />
-          Open
+          Open / Partial
         </span>
         <span className="map-legend__item">
           <span className="map-legend__swatch map-legend__swatch--CLAIMED" />

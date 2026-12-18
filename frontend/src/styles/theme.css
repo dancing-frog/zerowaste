@@ -255,6 +255,12 @@ button:disabled {
   color: var(--amber);
 }
 
+.status-badge--PARTIALLY_CLAIMED {
+  background-color: var(--terracotta-soft);
+  border-color: var(--terracotta-border);
+  color: var(--terracotta);
+}
+
 .status-badge--CLAIMED {
   background-color: var(--royal-soft);
   border-color: var(--royal-border);
@@ -267,12 +273,15 @@ button:disabled {
   color: var(--teal);
 }
 
+.status-badge--PARTIALLY_DELIVERED,
 .status-badge--DELIVERED {
   background-color: var(--emerald-soft);
   border-color: var(--emerald-border);
   color: var(--emerald);
 }
 
+.status-badge--CANCELLED,
+.status-badge--AUTO_RELEASED,
 .status-badge--EXPIRED {
   background-color: var(--expired-soft);
   border-color: var(--expired-border);

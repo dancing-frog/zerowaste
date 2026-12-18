@@ -3,80 +3,151 @@ import { getDdb } from "../lib/clients.mjs";
 import { historyEntry, publishBatchAlert } from "../lib/batches.mjs";
 
 export const handler = async (event) => {
-  const { batchId, volunteerId, claimedAt, traysTotal } = event || {};
+  const { batchId, claimId, volunteerId, claimedAt, claimedItems, traysCount } =
+    event || {};
 
   if (
     !batchId ||
+    !claimId ||
     !volunteerId ||
     typeof claimedAt !== "number" ||
-    typeof traysTotal !== "number"
+    !Array.isArray(claimedItems) ||
+    claimedItems.length === 0 ||
+    typeof traysCount !== "number" ||
+    !Number.isInteger(traysCount) ||
+    traysCount < 1
   ) {
-    console.error("Invalid releaseIfNoShow event payload:", event);
+    console.warn(
+      "Skipping releaseIfNoShow due to invalid or legacy event payload:",
+      event
+    );
     return {
       released: false,
       batchId: batchId ?? null,
-      reason: "invalid_input",
+      claimId: claimId ?? null,
+      reason: "invalid_or_legacy_input",
     };
   }
 
-  const now = Date.now();
-  let releasedBatch;
+  for (const entry of claimedItems) {
+    if (
+      !entry ||
+      typeof entry.itemId !== "string" ||
+      !entry.itemId.trim() ||
+      typeof entry.qty !== "number" ||
+      !Number.isInteger(entry.qty) ||
+      entry.qty < 1
+    ) {
+      console.warn("Invalid claimedItems entry in releaseIfNoShow:", event);
+      return {
+        released: false,
+        batchId,
+        claimId,
+        reason: "invalid_items_input",
+      };
+    }
+  }
 
+  const now = Date.now();
+  const exprNames = {
+    "#claims": "claims",
+    "#claimId": claimId,
+    "#s": "status",
+    "#expired": "expired",
+    "#items": "items",
+    "#h": "history",
+  };
+
+  const itemSummary = claimedItems
+    .map((entry) => `${entry.qty}x ${entry.itemId}`)
+    .join(", ");
+
+  const exprValues = {
+    ":true": true,
+    ":now": now,
+    ":claimed": "CLAIMED",
+    ":autoReleased": "AUTO_RELEASED",
+    ":volunteerId": volunteerId,
+    ":claimedAt": claimedAt,
+    ":nullVal": null,
+    ":traysCount": traysCount,
+    ":emptyList": [],
+    ":historyEntry": [
+      historyEntry(
+        "AUTO_RELEASED_NOSHOW",
+        now,
+        "system",
+        `Auto-released ${traysCount} trays (${itemSummary}) after check-in timeout for ${volunteerId} [${claimId}]`
+      ),
+    ],
+  };
+
+  const setParts = [
+    "#claims.#claimId.#s = :autoReleased",
+    "#claims.#claimId.claimExpiresAt = :nullVal",
+    "#claims.#claimId.releasedAt = :now",
+    "traysAvailable = traysAvailable + :traysCount",
+    "#h = list_append(if_not_exists(#h, :emptyList), :historyEntry)",
+  ];
+
+  claimedItems.forEach((entry, idx) => {
+    const nameKey = `#i${idx}`;
+    const qtyKey = `:q${idx}`;
+    exprNames[nameKey] = entry.itemId;
+    exprValues[qtyKey] = entry.qty;
+    setParts.push(
+      `#items.${nameKey}.traysAvailable = #items.${nameKey}.traysAvailable + ${qtyKey}`
+    );
+  });
+
+  let updatedBatch;
   try {
     const result = await getDdb().send(
       new UpdateCommand({
         TableName: process.env.TABLE_NAME,
         Key: { batchId },
-        UpdateExpression:
-          "SET #s = :open, claimedBy = :nullVal, claimedAt = :nullVal, claimExpiresAt = :nullVal, traysAvailable = :traysTotal, #h = list_append(if_not_exists(#h, :emptyList), :historyEntry)",
+        UpdateExpression: `SET ${setParts.join(", ")}`,
         ConditionExpression:
-          "attribute_exists(batchId) AND #s = :claimed AND claimedBy = :volunteerId AND claimedAt = :claimedAt AND expiresAt > :now",
-        ExpressionAttributeNames: { "#s": "status", "#h": "history" },
-        ExpressionAttributeValues: {
-          ":open": "OPEN",
-          ":claimed": "CLAIMED",
-          ":volunteerId": volunteerId,
-          ":claimedAt": claimedAt,
-          ":traysTotal": traysTotal,
-          ":nullVal": null,
-          ":now": now,
-          ":emptyList": [],
-          ":historyEntry": [
-            historyEntry(
-              "AUTO_RELEASED_NOSHOW",
-              now,
-              "system",
-              `Auto-released after check-in timeout for ${volunteerId}`
-            ),
-          ],
-        },
+          "attribute_exists(batchId) AND #expired <> :true AND expiresAt > :now AND attribute_exists(#claims.#claimId) AND #claims.#claimId.#s = :claimed AND #claims.#claimId.volunteerId = :volunteerId AND #claims.#claimId.claimedAt = :claimedAt",
+        ExpressionAttributeNames: exprNames,
+        ExpressionAttributeValues: exprValues,
         ReturnValues: "ALL_NEW",
       })
     );
 
-    releasedBatch = result.Attributes;
+    updatedBatch = result.Attributes;
   } catch (err) {
     if (err?.name === "ConditionalCheckFailedException") {
       return {
         released: false,
         batchId,
-        reason: "already_checked_in_or_changed",
+        claimId,
+        reason: "already_checked_in_cancelled_or_expired",
       };
     }
 
-    console.error(`Failed to release no-show batch ${batchId}:`, err);
+    console.error(
+      `Failed to auto-release no-show claim ${claimId} on batch ${batchId}:`,
+      err
+    );
     throw err;
   }
 
-  const traysAvailable = releasedBatch.traysAvailable ?? traysTotal;
-  const trayLabel = traysAvailable === 1 ? "tray" : "trays";
+  const releasedItems = claimedItems.map((entry) => ({
+    itemId: entry.itemId,
+    name: updatedBatch.items?.[entry.itemId]?.name || entry.itemId,
+    qty: entry.qty,
+  }));
+  const trayLabel = traysCount === 1 ? "tray" : "trays";
+
   await publishBatchAlert({
-    batch: releasedBatch,
-    subject: `ZeroWaste Re-Alert: ${releasedBatch.venueName} available again (${traysAvailable} ${trayLabel})`,
+    batch: updatedBatch,
+    subject: `ZeroWaste Re-Alert: ${updatedBatch.venueName} (${traysCount} ${trayLabel} available again)`,
     intro:
-      "A previously claimed food rescue batch was auto-released due to a check-in no-show and is available for pickup again.",
+      "Reserved trays were auto-released due to a check-in no-show and are available for pickup again.",
+    releasedItems,
     logContext: "no-show auto-release re-alert",
   });
 
-  return { released: true, batchId };
+  return { released: true, batchId, claimId };
 };

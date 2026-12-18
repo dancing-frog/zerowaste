@@ -51,6 +51,13 @@ export function parseVolunteerAction(event) {
   return { batchId, volunteerId: data.volunteerId.trim(), data };
 }
 
+export function parseClaimId(data) {
+  if (typeof data?.claimId !== "string" || data.claimId.trim().length === 0) {
+    return { error: "claimId is required and must be a non-empty string" };
+  }
+  return { claimId: data.claimId.trim() };
+}
+
 export function validateCoordinates(lat, lng) {
   const errors = [];
 
@@ -78,4 +85,106 @@ export function validateCoordinates(lat, lng) {
   }
 
   return { lat: normalizedLat, lng: normalizedLng };
+}
+
+export function validateBatchItems(rawItems) {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    return { errors: ["items is required and must be a non-empty array"] };
+  }
+
+  if (rawItems.length > 15) {
+    return { errors: ["items cannot contain more than 15 dishes"] };
+  }
+
+  const errors = [];
+  const normalized = [];
+  const seenNames = new Set();
+  let totalTrays = 0;
+
+  for (let idx = 0; idx < rawItems.length; idx++) {
+    const entry = rawItems[idx];
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      errors.push(`items[${idx}] must be an object with name and traysTotal`);
+      continue;
+    }
+
+    const rawName = entry.name;
+    const name = typeof rawName === "string" ? rawName.trim() : "";
+    if (!name) {
+      errors.push(`items[${idx}].name is required and must be a non-empty string`);
+    } else if (name.length > 80) {
+      errors.push(`items[${idx}].name cannot exceed 80 characters`);
+    } else {
+      const key = name.toLowerCase();
+      if (seenNames.has(key)) {
+        errors.push(`Duplicate dish name "${name}" is not allowed`);
+      } else {
+        seenNames.add(key);
+      }
+    }
+
+    const trays = entry.traysTotal;
+    if (typeof trays !== "number" || !Number.isInteger(trays) || trays < 1) {
+      errors.push(
+        `items[${idx}].traysTotal is required and must be a positive integer >= 1`
+      );
+    } else {
+      totalTrays += trays;
+    }
+
+    if (name && typeof trays === "number" && Number.isInteger(trays) && trays >= 1) {
+      normalized.push({ name, traysTotal: trays });
+    }
+  }
+
+  if (totalTrays > 500) {
+    errors.push("Total trays across all dishes cannot exceed 500");
+  }
+
+  if (errors.length > 0) {
+    return { errors };
+  }
+
+  return { items: normalized, totalTrays };
+}
+
+export function validateClaimItems(rawItems) {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    return { error: "items is required and must be a non-empty array of { itemId, qty }" };
+  }
+
+  if (rawItems.length > 15) {
+    return { error: "items cannot contain more than 15 entries" };
+  }
+
+  const normalized = [];
+  const seenIds = new Set();
+  let totalQty = 0;
+
+  for (let idx = 0; idx < rawItems.length; idx++) {
+    const entry = rawItems[idx];
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      return { error: `items[${idx}] must be an object with itemId and qty` };
+    }
+
+    const itemId = typeof entry.itemId === "string" ? entry.itemId.trim() : "";
+    if (!itemId) {
+      return { error: `items[${idx}].itemId is required and must be a non-empty string` };
+    }
+
+    if (seenIds.has(itemId)) {
+      return { error: `Duplicate itemId "${itemId}" in claim request` };
+    }
+    seenIds.add(itemId);
+
+    const qty = entry.qty;
+    if (typeof qty !== "number" || !Number.isInteger(qty) || qty < 1) {
+      return { error: `items[${idx}].qty is required and must be a positive integer >= 1` };
+    }
+
+    totalQty += qty;
+    normalized.push({ itemId, qty });
+  }
+
+  return { items: normalized, totalQty };
 }

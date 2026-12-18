@@ -1,6 +1,7 @@
 import { QueryCommand } from "@aws-sdk/lib-dynamodb";
 import { getDdb } from "../lib/clients.mjs";
-import { json, errorResponse, stripHostFields } from "../lib/response.mjs";
+import { json, errorResponse } from "../lib/response.mjs";
+import { formatBatch } from "../lib/batches.mjs";
 
 function parseLimit(rawLimit) {
   if (rawLimit === undefined || rawLimit === "") {
@@ -26,11 +27,11 @@ export const handler = async (event) => {
   const includeHostFields = qs.includeHostFields === "true";
 
   try {
-    const batches = [];
+    const rawItems = [];
     let exclusiveStartKey;
 
     do {
-      const remaining = limit - batches.length;
+      const remaining = limit - rawItems.length;
       const response = await getDdb().send(
         new QueryCommand({
           TableName: process.env.TABLE_NAME,
@@ -44,15 +45,18 @@ export const handler = async (event) => {
       );
 
       if (response.Items) {
-        batches.push(...response.Items);
+        rawItems.push(...response.Items);
       }
 
       exclusiveStartKey = response.LastEvaluatedKey;
-    } while (exclusiveStartKey && batches.length < limit);
+    } while (exclusiveStartKey && rawItems.length < limit);
 
+    const now = Date.now();
     return json(200, {
-      serverTime: Date.now(),
-      batches: includeHostFields ? batches : batches.map(stripHostFields),
+      serverTime: now,
+      batches: rawItems.map((item) =>
+        formatBatch(item, { includeHostFields, now })
+      ),
     });
   } catch (err) {
     console.error("Failed to query batches from DynamoDB:", err);

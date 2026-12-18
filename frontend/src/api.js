@@ -46,6 +46,9 @@ function extractTraceMeta(path, data, extraMeta) {
     if (data.batch?.batchId) {
       meta.batchId = data.batch.batchId;
     }
+    if (data.claim?.claimId) {
+      meta.claimId = data.claim.claimId;
+    }
     if (data.expiryExecutionArn) {
       meta.expiryExecutionArn = data.expiryExecutionArn;
     }
@@ -99,9 +102,10 @@ async function request(method, path, payload, extraMeta = {}) {
 
     if (!ok) {
       if (data && typeof data.error === "string") {
-        error = Array.isArray(data.details) && data.details.length > 0
-          ? `${data.error}: ${data.details.join("; ")}`
-          : data.error;
+        error =
+          Array.isArray(data.details) && data.details.length > 0
+            ? `${data.error}: ${data.details.join("; ")}`
+            : data.error;
       } else {
         error = `Request failed with HTTP ${status}`;
       }
@@ -141,39 +145,39 @@ export function createBatch(payload) {
   return request("POST", "/batches", payload);
 }
 
-export function claimBatch(batchId, volunteerId) {
+export function claimBatch(batchId, volunteerId, items) {
   return request(
     "POST",
     `/batches/${encodeURIComponent(batchId)}/claim`,
-    { volunteerId },
+    { volunteerId, items },
     { batchId, volunteerId }
   );
 }
 
-export function cancelClaim(batchId, volunteerId) {
+export function cancelClaim(batchId, volunteerId, claimId) {
   return request(
     "POST",
     `/batches/${encodeURIComponent(batchId)}/cancel`,
-    { volunteerId },
-    { batchId, volunteerId }
+    { volunteerId, claimId },
+    { batchId, volunteerId, claimId }
   );
 }
 
-export function checkinBatch(batchId, volunteerId, pickupCode) {
+export function checkinBatch(batchId, volunteerId, claimId, pickupCode) {
   return request(
     "POST",
     `/batches/${encodeURIComponent(batchId)}/checkin`,
-    { volunteerId, pickupCode },
-    { batchId, volunteerId }
+    { volunteerId, claimId, pickupCode },
+    { batchId, volunteerId, claimId }
   );
 }
 
-export function deliverBatch(batchId, volunteerId) {
+export function deliverBatch(batchId, volunteerId, claimId) {
   return request(
     "POST",
     `/batches/${encodeURIComponent(batchId)}/deliver`,
-    { volunteerId },
-    { batchId, volunteerId }
+    { volunteerId, claimId },
+    { batchId, volunteerId, claimId }
   );
 }
 

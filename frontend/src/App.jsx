@@ -206,7 +206,7 @@ export default function App() {
   );
 
   const handleClaim = useCallback(
-    async (batchId) => {
+    async (batchId, items) => {
       const actor = volunteerId.trim();
       if (!actor) {
         pushToast({
@@ -215,38 +215,42 @@ export default function App() {
           title: "Volunteer ID required",
           detail: "Enter a volunteer ID in the top bar before claiming.",
         });
-        return;
+        return false;
       }
 
       setBatchBusy(batchId, "claim");
-      const res = await claimBatch(batchId, actor);
+      const res = await claimBatch(batchId, actor, items);
       setBatchBusy(batchId, null);
 
       if (res.ok) {
+        const trays = res.data?.claim?.traysCount ?? "";
         pushToast({
           status: res.status,
           tone: "success",
-          title: `Claimed pickup as ${actor}`,
-          detail: "Head to the venue and enter the host's 4-digit PIN before the timer expires.",
+          title: `Reserved ${trays} trays as ${actor}`,
+          detail: "Head to the venue and enter the host's 4-digit PIN before your timer expires.",
         });
-      } else {
-        pushToast({
-          status: res.status,
-          tone: res.status === 409 ? "error" : "warn",
-          title: res.status === 409 ? "Claim conflict blocked" : "Claim failed",
-          detail: res.error || "Unable to claim this batch.",
-        });
+        await refreshBatches();
+        return true;
       }
+
+      pushToast({
+        status: res.status,
+        tone: res.status === 409 ? "error" : "warn",
+        title: res.status === 409 ? "Claim conflict blocked" : "Claim failed",
+        detail: res.error || "Unable to claim the selected trays.",
+      });
       await refreshBatches();
+      return false;
     },
     [volunteerId, pushToast, refreshBatches, setBatchBusy]
   );
 
   const handleCancel = useCallback(
-    async (batchId) => {
+    async (batchId, claimId) => {
       const actor = volunteerId.trim();
-      setBatchBusy(batchId, "cancel");
-      const res = await cancelClaim(batchId, actor);
+      setBatchBusy(batchId, `cancel:${claimId}`);
+      const res = await cancelClaim(batchId, actor, claimId);
       setBatchBusy(batchId, null);
 
       if (res.ok) {
@@ -254,7 +258,7 @@ export default function App() {
           status: res.status,
           tone: "success",
           title: "Claim released early",
-          detail: "Batch reopened for other volunteers and SNS re-alert published.",
+          detail: "Your reserved trays were refunded to the pool and an SNS re-alert was sent.",
         });
       } else {
         pushToast({
@@ -270,10 +274,10 @@ export default function App() {
   );
 
   const handleCheckin = useCallback(
-    async (batchId, pickupCode) => {
+    async (batchId, claimId, pickupCode) => {
       const actor = volunteerId.trim();
-      setBatchBusy(batchId, "checkin");
-      const res = await checkinBatch(batchId, actor, pickupCode);
+      setBatchBusy(batchId, `checkin:${claimId}`);
+      const res = await checkinBatch(batchId, actor, claimId, pickupCode);
       setBatchBusy(batchId, null);
 
       if (res.ok) {
@@ -281,7 +285,7 @@ export default function App() {
           status: res.status,
           tone: "success",
           title: "Checked in at venue",
-          detail: "Pickup verified by PIN. No-show auto-release timer cancelled.",
+          detail: "Pickup verified by PIN. Your no-show auto-release timer is now cancelled.",
         });
         await refreshBatches();
         return true;
@@ -300,17 +304,17 @@ export default function App() {
   );
 
   const handleDeliver = useCallback(
-    async (batchId) => {
+    async (batchId, claimId) => {
       const actor = volunteerId.trim();
-      setBatchBusy(batchId, "deliver");
-      const res = await deliverBatch(batchId, actor);
+      setBatchBusy(batchId, `deliver:${claimId}`);
+      const res = await deliverBatch(batchId, actor, claimId);
       setBatchBusy(batchId, null);
 
       if (res.ok) {
         pushToast({
           status: res.status,
           tone: "success",
-          title: "Batch marked delivered",
+          title: "Claim marked delivered",
           detail: "Food rescue complete and logged in the batch audit trail.",
         });
       } else {
@@ -318,7 +322,7 @@ export default function App() {
           status: res.status,
           tone: res.status === 403 ? "warn" : "error",
           title: "Delivery update rejected",
-          detail: res.error || "Unable to mark batch delivered.",
+          detail: res.error || "Unable to mark claim delivered.",
         });
       }
       await refreshBatches();

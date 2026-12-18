@@ -4,7 +4,13 @@ import BatchCard from "./BatchCard.jsx";
 import { hasValidCoords, haversineKm, roundCoord } from "../utils/geo.js";
 import "./VolunteerDispatch.css";
 
-const ACTIVE_STATUSES = new Set(["OPEN", "CLAIMED", "CHECKED_IN"]);
+const ACTIVE_STATUSES = new Set([
+  "OPEN",
+  "PARTIALLY_CLAIMED",
+  "CLAIMED",
+  "CHECKED_IN",
+]);
+const DELIVERED_STATUSES = new Set(["DELIVERED", "PARTIALLY_DELIVERED"]);
 
 export default function VolunteerDispatch({
   batches,
@@ -28,21 +34,23 @@ export default function VolunteerDispatch({
   const stats = useMemo(() => {
     let openNow = 0;
     let traysAvailable = 0;
-    let inTransit = 0;
+    let inTransitTrays = 0;
     let traysRescued = 0;
 
     for (const batch of batches) {
-      if (batch.status === "OPEN") {
+      if (
+        (batch.status === "OPEN" || batch.status === "PARTIALLY_CLAIMED") &&
+        !batch.expired
+      ) {
         openNow += 1;
         traysAvailable += Number(batch.traysAvailable || 0);
-      } else if (batch.status === "CLAIMED" || batch.status === "CHECKED_IN") {
-        inTransit += 1;
-      } else if (batch.status === "DELIVERED") {
-        traysRescued += Number(batch.traysTotal || 0);
       }
+      inTransitTrays +=
+        Number(batch.traysClaimed || 0) + Number(batch.traysCheckedIn || 0);
+      traysRescued += Number(batch.traysDelivered || 0);
     }
 
-    return { openNow, traysAvailable, inTransit, traysRescued };
+    return { openNow, traysAvailable, inTransitTrays, traysRescued };
   }, [batches]);
 
   const distanceMap = useMemo(() => {
@@ -67,7 +75,7 @@ export default function VolunteerDispatch({
         return ACTIVE_STATUSES.has(batch.status);
       }
       if (filterMode === "delivered") {
-        return batch.status === "DELIVERED";
+        return DELIVERED_STATUSES.has(batch.status);
       }
       return true;
     });
@@ -88,12 +96,23 @@ export default function VolunteerDispatch({
       }
 
       if (sortMode === "expiring") {
-        const aActive = a.status === "OPEN" || a.status === "CLAIMED";
-        const bActive = b.status === "OPEN" || b.status === "CLAIMED";
-        if (aActive !== bActive) {
-          return aActive ? -1 : 1;
+        const aOpen =
+          (a.status === "OPEN" ||
+            a.status === "PARTIALLY_CLAIMED" ||
+            a.status === "CLAIMED") &&
+          !a.expired;
+        const bOpen =
+          (b.status === "OPEN" ||
+            b.status === "PARTIALLY_CLAIMED" ||
+            b.status === "CLAIMED") &&
+          !b.expired;
+        if (aOpen !== bOpen) {
+          return aOpen ? -1 : 1;
         }
-        return (a.expiresAt ?? Number.MAX_SAFE_INTEGER) - (b.expiresAt ?? Number.MAX_SAFE_INTEGER);
+        return (
+          (a.expiresAt ?? Number.MAX_SAFE_INTEGER) -
+          (b.expiresAt ?? Number.MAX_SAFE_INTEGER)
+        );
       }
 
       return (b.createdAt ?? 0) - (a.createdAt ?? 0);
@@ -124,7 +143,8 @@ export default function VolunteerDispatch({
       (err) => {
         setLocating(false);
         setLocationError(
-          err?.message || "Location access denied. Distances require browser location permission."
+          err?.message ||
+            "Location access denied. Distances require browser location permission."
         );
       },
       { enableHighAccuracy: true, timeout: 10000 }
@@ -145,16 +165,20 @@ export default function VolunteerDispatch({
     <section aria-label="Volunteer Dispatch">
       <div className="impact-strip">
         <div className="impact-card">
-          <div className="impact-card__label">Open Now</div>
-          <div className="impact-card__value impact-card__value--amber">{stats.openNow}</div>
+          <div className="impact-card__label">Open Batches</div>
+          <div className="impact-card__value impact-card__value--amber">
+            {stats.openNow}
+          </div>
         </div>
         <div className="impact-card">
           <div className="impact-card__label">Trays Available</div>
           <div className="impact-card__value">{stats.traysAvailable}</div>
         </div>
         <div className="impact-card">
-          <div className="impact-card__label">In Transit</div>
-          <div className="impact-card__value impact-card__value--royal">{stats.inTransit}</div>
+          <div className="impact-card__label">In-Transit Trays</div>
+          <div className="impact-card__value impact-card__value--royal">
+            {stats.inTransitTrays}
+          </div>
         </div>
         <div className="impact-card">
           <div className="impact-card__label">Trays Rescued</div>
@@ -237,8 +261,8 @@ export default function VolunteerDispatch({
             <div className="empty-state">
               <p className="empty-state__title">No batches match this filter</p>
               <p className="empty-state__text">
-                Switch to All to inspect historical batches or post a new surplus food batch from
-                the Host Portal.
+                Switch to All to inspect historical batches or post a new multi-dish batch from the
+                Host Portal.
               </p>
             </div>
           ) : (
