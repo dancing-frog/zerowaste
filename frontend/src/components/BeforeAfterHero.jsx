@@ -6,7 +6,7 @@ const MIN_SPLIT = 2, MAX_SPLIT = 98, INITIAL_SPLIT = 92, INTRO_MS = 1250;
 const computeIntroSplit = (t) =>
   t < 0.5 ? 92 - 16 * easeInOutCubic(t / 0.5) : t < 0.82 ? 76 + 18 * easeInOutCubic((t - 0.5) / 0.32) : 94 - 2 * easeInOutCubic((t - 0.82) / 0.18);
 
-function HeroLayerContent({ variant, bgSrc, textSrc, demoToolsEnabled, onEnterApp, interactive = true }) {
+function HeroLayerContent({ variant, bgSrc, textSrc, showDemoEntry, demoLoading, onOpenAuth, onEnterDemo, onEnterApp, interactive = true }) {
   const isPhoto = variant === "photo", tabIndex = interactive ? undefined : -1;
   return (
     <div className={`ba-layer ba-layer--${variant}`} aria-hidden={interactive ? undefined : "true"}>
@@ -15,9 +15,16 @@ function HeroLayerContent({ variant, bgSrc, textSrc, demoToolsEnabled, onEnterAp
       <header className={`ba-nav ba-nav--${variant}`}>
         <div className="ba-nav__inner">
           <div className="brand"><BrandMark /></div>
-          <button type="button" className={`btn ba-nav-cta ba-nav-cta--${variant}`} onClick={() => onEnterApp("volunteer")} tabIndex={tabIndex}>
-            {demoToolsEnabled ? "Login / Demo" : "Login"}
-          </button>
+          <div className="ba-nav__actions">
+            <button type="button" className={`btn ba-nav-cta ba-nav-cta--${variant}`} onClick={() => (onOpenAuth ? onOpenAuth("signin") : onEnterApp?.("volunteer"))} tabIndex={tabIndex}>
+              Login
+            </button>
+            {showDemoEntry && (
+              <button type="button" className={`btn ba-nav-demo ba-nav-demo--${variant}`} onClick={() => (onEnterDemo ? onEnterDemo("volunteer") : onEnterApp?.("volunteer"))} disabled={demoLoading} tabIndex={tabIndex}>
+                {demoLoading ? "Starting..." : "Demo"}
+              </button>
+            )}
+          </div>
         </div>
       </header>
       <div className="ba-wordmark-box">
@@ -39,7 +46,8 @@ function HeroLayerContent({ variant, bgSrc, textSrc, demoToolsEnabled, onEnterAp
   );
 }
 
-export default function BeforeAfterHero({ demoToolsEnabled, onEnterApp }) {
+export default function BeforeAfterHero({ showDemoEntry = false, demoToolsEnabled = false, demoLoading = false, onOpenAuth, onEnterDemo, onEnterApp }) {
+  const showDemo = Boolean(showDemoEntry || demoToolsEnabled);
   const heroRef = useRef(null), handleRef = useRef(null), splitRef = useRef(INITIAL_SPLIT), dragRef = useRef({ active: false, id: null }), introRafRef = useRef(0);
 
   const applySplit = useCallback((raw) => {
@@ -98,8 +106,8 @@ export default function BeforeAfterHero({ demoToolsEnabled, onEnterApp }) {
 
   return (
     <section ref={heroRef} className="ba-hero" aria-label="Interactive surplus food rescue comparison" onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}>
-      <HeroLayerContent variant="photo" bgSrc="/assets/before-bg.jpg" textSrc="/assets/before-text-clean.png" demoToolsEnabled={demoToolsEnabled} onEnterApp={onEnterApp} interactive={false} />
-      <HeroLayerContent variant="sketch" bgSrc="/assets/after-bg.jpg" textSrc="/assets/after-text-clean.png" demoToolsEnabled={demoToolsEnabled} onEnterApp={onEnterApp} interactive={true} />
+      <HeroLayerContent variant="photo" bgSrc="/assets/before-bg.jpg" textSrc="/assets/before-text-clean.png" showDemoEntry={showDemo} demoLoading={demoLoading} onOpenAuth={onOpenAuth} onEnterDemo={onEnterDemo} onEnterApp={onEnterApp} interactive={false} />
+      <HeroLayerContent variant="sketch" bgSrc="/assets/after-bg.jpg" textSrc="/assets/after-text-clean.png" showDemoEntry={showDemo} demoLoading={demoLoading} onOpenAuth={onOpenAuth} onEnterDemo={onEnterDemo} onEnterApp={onEnterApp} interactive={true} />
       <div className="ba-divider-hit">
         <div className="ba-seam" aria-hidden="true" />
         <div className="ba-handle-wrap">

@@ -25,6 +25,7 @@ describe("architecture, security, CSS, and asset integrity invariants", () => {
       ...listFiles(path.join(frontendDir, "src", "utils")),
       ...listFiles(path.join(frontendDir, "src", "styles")),
       path.join(frontendDir, "src", "api.js"),
+      path.join(frontendDir, "src", "auth.js"),
     ];
     for (const file of coreFiles) {
       const content = fs.readFileSync(file, "utf8");
@@ -89,10 +90,15 @@ describe("architecture, security, CSS, and asset integrity invariants", () => {
     assert.doesNotMatch(tpl, /Type:\s*EXPRESS/i);
     assert.match(tpl, /IndexName:\s*BatchesByCreatedAt/);
     assert.match(tpl, /AttributeName:\s*ttl/);
+    assert.match(tpl, /ZeroWasteUserPool:/);
+    assert.match(tpl, /MfaConfiguration:\s*"OFF"/);
+    assert.match(tpl, /DefaultAuthorizer:\s*CognitoJwtAuthorizer/);
+    assert.match(tpl, /GroupName:\s*Hosts/);
+    assert.match(tpl, /GroupName:\s*Volunteers/);
   });
 
   it("confirms zero personal emails or AWS account IDs are hardcoded in tracked source files", () => {
-    const allowedEmails = new Set(["volunteer@organization.org", "partners@zerowaste-rescue.org", "user@example.org"]);
+    const allowedEmails = new Set(["volunteer@organization.org", "partners@zerowaste-rescue.org", "user@example.org", "you@organization.org"]);
     const dummyAccounts = new Set(["000000000000", "123456789012"]);
     const files = [
       ...listFiles(path.join(backendDir, "src")),
@@ -105,11 +111,18 @@ describe("architecture, security, CSS, and asset integrity invariants", () => {
       const emails = content.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) || [];
       for (const email of emails) {
         const lower = email.toLowerCase();
-        assert.ok(allowedEmails.has(lower) || lower.endsWith("@example.test"), `Unexpected email "${email}" in ${path.relative(rootDir, file)}`);
+        assert.ok(
+          allowedEmails.has(lower) || lower.endsWith("@example.test") || lower.endsWith("@example.org") || lower.endsWith("@zerowaste.local"),
+          `Unexpected email "${email}" in ${path.relative(rootDir, file)}`
+        );
       }
       for (const m of content.matchAll(/arn:aws:[a-z0-9-]+:[a-z0-9-]+:(\d{12}):/g)) {
         assert.ok(dummyAccounts.has(m[1]), `Hardcoded AWS account ID "${m[1]}" in ${path.relative(rootDir, file)}`);
       }
+      for (const m of content.matchAll(/https:\/\/([a-z0-9-]+)\.execute-api\.[a-z0-9-]+\.amazonaws\.com/gi)) {
+        assert.equal(m[1], "your-api-id", `Hardcoded live API Gateway ID "${m[1]}" in ${path.relative(rootDir, file)}`);
+      }
+      assert.doesNotMatch(content, /ZeroWaste#Demo/, `Hardcoded demo password in ${path.relative(rootDir, file)}`);
     }
   });
 });

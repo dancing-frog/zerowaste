@@ -1,4 +1,6 @@
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "https://spbaf82a9l.execute-api.ap-southeast-2.amazonaws.com").replace(/\/+$/, "");
+import { extractPrincipalFromToken, getValidIdToken } from "./auth.js";
+
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").trim().replace(/\/+$/, "");
 const traceListeners = new Set(), recentTraces = [];
 let traceSeq = 0;
 
@@ -10,8 +12,12 @@ export function subscribeApiTrace(listener) {
   return () => traceListeners.delete(listener);
 }
 
-function extractTraceMeta(path, data, extra) {
+function extractTraceMeta(path, data, extra, principal) {
   const meta = { ...extra };
+  if (principal) {
+    meta.principal = principal.username;
+    meta.role = principal.role;
+  }
   if (data && typeof data === "object") {
     if (data.batch?.batchId) meta.batchId = data.batch.batchId;
     if (data.claim?.claimId) meta.claimId = data.claim.claimId;
@@ -23,9 +29,20 @@ function extractTraceMeta(path, data, extra) {
   return meta;
 }
 
-async function request({ method, path, payload, meta = {} }) {
+async function request({ method, path, payload, meta = {}, tokenOverride, skipAuth = false }) {
+  if (!API_BASE_URL) return { ok: false, status: 0, data: null, error: "VITE_API_BASE_URL is not configured." };
   const started = performance.now();
-  const init = payload !== undefined ? { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) } : { method };
+  const headers = {};
+  if (payload !== undefined) headers["Content-Type"] = "application/json";
+
+  let token = null;
+  if (!skipAuth) {
+    token = tokenOverride !== undefined ? tokenOverride : await getValidIdToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+  }
+  const principal = token ? extractPrincipalFromToken(token) : null;
+
+  const init = { method, ...(Object.keys(headers).length ? { headers } : {}), ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}) };
   let status = 0, data = null, error = null, ok = false;
   try {
     const res = await fetch(`${API_BASE_URL}${path}`, init);
@@ -35,23 +52,33 @@ async function request({ method, path, payload, meta = {} }) {
     if (!ok) error = typeof data?.error === "string" ? (Array.isArray(data.details) && data.details.length ? `${data.error}: ${data.details.join("; ")}` : data.error) : `Request failed with HTTP ${status}`;
   } catch (err) { error = err?.message || "Network error while contacting ZeroWaste API"; }
 
-  const entry = { id: `trace-${++traceSeq}-${Date.now()}`, method, path, status, ok, durationMs: Math.max(1, Math.round(performance.now() - started)), at: Date.now(), meta: extractTraceMeta(path, data, meta) };
+  const entry = {
+    id: `trace-${++traceSeq}-${Date.now()}`,
+    method,
+    path,
+    status,
+    ok,
+    durationMs: Math.max(1, Math.round(performance.now() - started)),
+    at: Date.now(),
+    meta: extractTraceMeta(path, data, meta, principal),
+  };
   recentTraces.unshift(entry);
   if (recentTraces.length > 20) recentTraces.length = 20;
   for (const fn of traceListeners) { try { fn(entry); } catch { /* isolate observer */ } }
   return { ok, status, data, error };
 }
 
-const batchPost = (batchId, action, payload, meta) => request({ method: "POST", path: `/batches/${encodeURIComponent(batchId)}/${action}`, payload, meta });
+const batchPost = (batchId, action, payload, meta, tokenOverride) =>
+  request({ method: "POST", path: `/batches/${encodeURIComponent(batchId)}/${action}`, payload, meta, tokenOverride });
 
-export function fetchBatches({ includeHostFields = false, limit = 50 } = {}) {
+export function fetchBatches({ includeHostFields = false, limit = 50, tokenOverride } = {}) {
   const qs = new URLSearchParams({ limit: String(limit) });
   if (includeHostFields === true) qs.set("includeHostFields", "true");
-  return request({ method: "GET", path: `/batches?${qs}` });
+  return request({ method: "GET", path: `/batches?${qs}`, tokenOverride });
 }
-export const createBatch = (payload) => request({ method: "POST", path: "/batches", payload });
-export const claimBatch = ({ batchId, volunteerId, items }) => batchPost(batchId, "claim", { volunteerId, items }, { batchId, volunteerId });
-export const cancelClaim = ({ batchId, volunteerId, claimId }) => batchPost(batchId, "cancel", { volunteerId, claimId }, { batchId, volunteerId, claimId });
-export const checkinBatch = ({ batchId, volunteerId, claimId, pickupCode }) => batchPost(batchId, "checkin", { volunteerId, claimId, pickupCode }, { batchId, volunteerId, claimId });
-export const deliverBatch = ({ batchId, volunteerId, claimId }) => batchPost(batchId, "deliver", { volunteerId, claimId }, { batchId, volunteerId, claimId });
-export const subscribeAlerts = (email) => request({ method: "POST", path: "/alerts/subscribe", payload: { email } });
+export const createBatch = (payload, { tokenOverride } = {}) => request({ method: "POST", path: "/batches", payload, tokenOverride });
+export const claimBatch = ({ batchId, items, tokenOverride }) => batchPost(batchId, "claim", { items }, { batchId }, tokenOverride);
+export const cancelClaim = ({ batchId, claimId, tokenOverride }) => batchPost(batchId, "cancel", { claimId }, { batchId, claimId }, tokenOverride);
+export const checkinBatch = ({ batchId, claimId, pickupCode, tokenOverride }) => batchPost(batchId, "checkin", { claimId, pickupCode }, { batchId, claimId }, tokenOverride);
+export const deliverBatch = ({ batchId, claimId, tokenOverride }) => batchPost(batchId, "deliver", { claimId }, { batchId, claimId }, tokenOverride);
+export const subscribeAlerts = (email, { tokenOverride } = {}) => request({ method: "POST", path: "/alerts/subscribe", payload: email ? { email } : {}, tokenOverride });

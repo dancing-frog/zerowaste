@@ -21,16 +21,113 @@ Resources:
       DefaultRouteSettings:
         ThrottlingRateLimit: 10
         ThrottlingBurstLimit: 20
+      Auth:
+        DefaultAuthorizer: CognitoJwtAuthorizer
+        Authorizers:
+          CognitoJwtAuthorizer:
+            IdentitySource: "$request.header.Authorization"
+            JwtConfiguration:
+              issuer: !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${ZeroWasteUserPool}"
+              audience:
+                - !Ref ZeroWasteUserPoolClient
       CorsConfiguration:
         AllowOrigins:
           - "*"
         AllowHeaders:
-          - Content-Type
-          - Authorization
+          - authorization
+          - content-type
         AllowMethods:
           - GET
           - POST
           - OPTIONS
+
+  ZeroWasteUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: ZeroWasteUsers
+      AutoVerifiedAttributes:
+        - email
+      MfaConfiguration: "OFF"
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+      Schema:
+        - Name: email
+          AttributeDataType: String
+          Required: true
+          Mutable: true
+        - Name: role
+          AttributeDataType: String
+          Required: false
+          Mutable: true
+      LambdaConfig:
+        PostConfirmation: !GetAtt PostConfirmationFunction.Arn
+
+  ZeroWasteUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: ZeroWasteWebClient
+      UserPoolId: !Ref ZeroWasteUserPool
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+        - ALLOW_USER_SRP_AUTH
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
+      TokenValidityUnits:
+        AccessToken: hours
+        IdToken: hours
+        RefreshToken: days
+      AccessTokenValidity: 1
+      IdTokenValidity: 1
+      RefreshTokenValidity: 30
+      ReadAttributes:
+        - email
+        - email_verified
+        - custom:role
+      WriteAttributes:
+        - email
+        - custom:role
+
+  HostsGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: Hosts
+      Description: Event hosts and caterers who post surplus batches and verify pickup PINs
+      UserPoolId: !Ref ZeroWasteUserPool
+
+  VolunteersGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: Volunteers
+      Description: Volunteers and NGO partners who claim, check in, and deliver food batches
+      UserPoolId: !Ref ZeroWasteUserPool
+
+  PostConfirmationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers/postConfirmation.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - cognito-idp:AdminAddUserToGroup
+              Resource: !Sub "arn:aws:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/*"
+
+  PostConfirmationInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !GetAtt PostConfirmationFunction.Arn
+      Principal: cognito-idp.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !GetAtt ZeroWasteUserPool.Arn
 
   FoodBatchesTable:
     Type: AWS::DynamoDB::Table
@@ -83,6 +180,8 @@ Resources:
             ApiId: !Ref ZeroWasteApi
             Path: /health
             Method: GET
+            Auth:
+              Authorizer: NONE
 
   CreateBatchFunction:
     Type: AWS::Serverless::Function
@@ -271,3 +370,9 @@ Outputs:
   ExpiryStateMachineArn:
     Description: ARN of the Food Safety Expiry Step Functions state machine
     Value: !Ref ExpiryStateMachine
+  UserPoolId:
+    Description: Amazon Cognito User Pool ID for ZeroWaste authentication
+    Value: !Ref ZeroWasteUserPool
+  UserPoolClientId:
+    Description: Amazon Cognito SPA App Client ID
+    Value: !Ref ZeroWasteUserPoolClient

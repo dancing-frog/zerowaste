@@ -8,8 +8,11 @@ export function BrandMark() {
   return <div className="brand__text"><span className="brand__name">ZeroWaste</span><span className="brand__sub">Food Rescue</span></div>;
 }
 
-export default function TopBar({ lastSyncedAt, isSyncing, syncError, localNowMs, onManualRefresh, onPushToast, onNavigateHome, showDemoToggle = false, demoActive = false, onToggleDemo }) {
+export default function TopBar({ lastSyncedAt, isSyncing, syncError, localNowMs, onManualRefresh, onPushToast, onNavigateHome, authUser = null, onSignOut, showDemoToggle = false, demoActive = false, demoLoading = false, onToggleDemo }) {
   const [alertsOpen, setAlertsOpen] = useState(false), [email, setEmail] = useState(""), [submitting, setSubmitting] = useState(false), [feedback, setFeedback] = useState(null);
+  const rawAccountEmail = typeof authUser?.email === "string" ? authUser.email.trim().toLowerCase() : "";
+  const isLocalDemoEmail = rawAccountEmail.endsWith(".local");
+  const accountEmail = rawAccountEmail && !isLocalDemoEmail && SIMPLE_EMAIL_RE.test(rawAccountEmail) ? rawAccountEmail : null;
 
   useEffect(() => {
     if (!alertsOpen) return undefined;
@@ -20,15 +23,16 @@ export default function TopBar({ lastSyncedAt, isSyncing, syncError, localNowMs,
 
   const handleSubscribe = async (e) => {
     e.preventDefault();
-    const trimmed = email.trim().toLowerCase();
-    if (!SIMPLE_EMAIL_RE.test(trimmed)) return setFeedback({ ok: false, text: "Enter a valid email address to receive pickup alerts." });
+    const targetEmail = accountEmail || email.trim().toLowerCase();
+    if (!SIMPLE_EMAIL_RE.test(targetEmail)) return setFeedback({ ok: false, text: "Enter a valid email address to receive pickup alerts." });
     setSubmitting(true); setFeedback(null);
-    const res = await subscribeAlerts(trimmed);
+    const res = await (accountEmail ? subscribeAlerts() : subscribeAlerts(targetEmail));
     setSubmitting(false);
     if (res.ok) {
+      const subscribedEmail = res.data?.email || targetEmail;
       setFeedback({ ok: true, text: res.data?.message || "Check your inbox and click the AWS SNS confirmation link to activate pickup alerts." });
       setEmail("");
-      onPushToast({ status: res.status, tone: "success", title: `Alert subscription requested for ${trimmed}`, detail: "Check your inbox and click the AWS SNS confirmation link." });
+      onPushToast({ status: res.status, tone: "success", title: `Alert subscription requested for ${subscribedEmail}`, detail: "Check your inbox and click the AWS SNS confirmation link." });
     } else {
       const msg = res.error || "Could not subscribe email for alerts.";
       setFeedback({ ok: false, text: msg });
@@ -68,7 +72,17 @@ export default function TopBar({ lastSyncedAt, isSyncing, syncError, localNowMs,
                   </div>
                   <p className="alerts-popover__desc">Subscribe via Amazon SNS to get immediate email alerts with Google Maps directions when venues post surplus food or claims auto-release.</p>
                   <form className="alerts-popover__form" onSubmit={handleSubscribe}>
-                    <input type="email" className="field-input" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="volunteer@organization.org" required autoFocus />
+                    {accountEmail ? (
+                      <div className="alerts-popover__account">
+                        <span className="alerts-popover__account-label">Sending alerts to</span>
+                        <span className="alerts-popover__account-email mono">{accountEmail}</span>
+                      </div>
+                    ) : (
+                      <>
+                        {isLocalDemoEmail && <span className="field-hint">Demo accounts use .local addresses — enter a real email to test SNS alerts.</span>}
+                        <input type="email" className="field-input" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="off" placeholder="volunteer@organization.org" required autoFocus />
+                      </>
+                    )}
                     <button type="submit" className="btn btn-emerald" disabled={submitting}>{submitting ? "Subscribing..." : "Subscribe to Email Alerts"}</button>
                   </form>
                   {feedback && <div className={`alerts-popover__feedback alerts-popover__feedback--${feedback.ok ? "ok" : "err"}`}>{feedback.text}</div>}
@@ -77,9 +91,16 @@ export default function TopBar({ lastSyncedAt, isSyncing, syncError, localNowMs,
             )}
           </div>
 
+          {authUser && (
+            <div className="topbar-account">
+              <span className="topbar-account__name mono" title={`Signed in as ${authUser.username} (${authUser.role})`}>{authUser.username}</span>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={onSignOut}>Sign Out</button>
+            </div>
+          )}
+
           {showDemoToggle && (
-            <button type="button" className={`btn btn-sm demo-toggle-btn${demoActive ? " demo-toggle-btn--active" : ""}`} onClick={onToggleDemo} aria-pressed={demoActive} title={demoActive ? "Hide demo controls and AWS live trace" : "Show demo controls and AWS live trace"}>
-              <span className="demo-toggle-btn__dot" aria-hidden="true" />{demoActive ? "Demo · ON" : "Demo"}
+            <button type="button" className={`btn btn-sm demo-toggle-btn${demoActive ? " demo-toggle-btn--active" : ""}`} onClick={onToggleDemo} disabled={demoLoading} aria-pressed={demoActive} title={demoActive ? "Exit demo mode" : "Enable demo mode with Cognito demo accounts"}>
+              <span className="demo-toggle-btn__dot" aria-hidden="true" />{demoLoading ? "Demo..." : demoActive ? "Demo · ON" : "Demo"}
             </button>
           )}
         </div>

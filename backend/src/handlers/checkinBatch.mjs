@@ -1,13 +1,17 @@
+import { requireGroup, ROLE_GROUPS } from "../lib/auth.mjs";
 import { transitionVolunteerClaim } from "../lib/aws.mjs";
 import { BATCH_STATUS, CLAIM_STATUS, errorResponse, HISTORY_EVENT, isBatchExpired, json, parseClaimAction, parsePickupCode } from "../lib/domain.mjs";
 
 export const handler = async (event) => {
-  const { batchId, volunteerId, claimId, data, error } = parseClaimAction(event);
+  const authRes = requireGroup(event, ROLE_GROUPS.VOLUNTEERS);
+  if (!authRes.ok) return authRes.response;
+
+  const { batchId, claimId, data, error } = parseClaimAction(event);
   if (error) return errorResponse(400, error);
   const { pickupCode, error: pinError } = parsePickupCode(data.pickupCode);
   if (pinError) return errorResponse(400, pinError);
 
-  const now = Date.now();
+  const volunteerId = authRes.auth.username, now = Date.now();
   return transitionVolunteerClaim({
     batchId, claimId, volunteerId, now, fromStatus: CLAIM_STATUS.CLAIMED, toStatus: CLAIM_STATUS.CHECKED_IN, timeField: "checkedInAt",
     historyEvent: HISTORY_EVENT.CHECKED_IN, note: `${volunteerId} checked in with venue pickup PIN [${claimId}]`,

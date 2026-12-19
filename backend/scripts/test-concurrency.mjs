@@ -6,6 +6,7 @@ import {
   requestRaw,
   requestJson,
   postJson,
+  getDemoTokens,
   createTestRunner,
 } from "./test-helpers.mjs";
 
@@ -21,19 +22,17 @@ async function pacedRaw(method, path, options) {
   return res;
 }
 
-async function pacedJson(method, path, payload) {
-  const res = await requestJson(method, path, payload);
+async function pacedJson(method, path, payload, opts) {
+  const res = await requestJson(method, path, payload, opts);
   await sleep(PACE_MS);
   return res;
 }
 
-async function verifyHealthAndCors(runner) {
+async function verifyHealthCorsAndJwtGuards(runner, tokens) {
   const healthRes = await pacedJson("GET", "/health");
   runner.record(
-    "1. GET /health returns expected metadata",
-    healthRes.status === 200 &&
-      healthRes.body?.status === "ok" &&
-      healthRes.body?.region === "ap-southeast-2",
+    "1a. Public GET /health without token returns 200 OK",
+    healthRes.status === 200 && healthRes.body?.status === "ok" && healthRes.body?.region === "ap-southeast-2",
     `HTTP ${healthRes.status}`
   );
 
@@ -41,17 +40,58 @@ async function verifyHealthAndCors(runner) {
     headers: {
       Origin: "http://localhost:5173",
       "Access-Control-Request-Method": "POST",
-      "Access-Control-Request-Headers": "Content-Type",
+      "Access-Control-Request-Headers": "authorization,content-type",
     },
   });
+  const allowHeaders = (preflight.headers.get("access-control-allow-headers") || "").toLowerCase();
   runner.record(
-    "1a. CORS preflight OPTIONS /batches succeeds",
-    preflight.status === 204 || preflight.status === 200,
-    `HTTP ${preflight.status}, origin=${preflight.headers.get("access-control-allow-origin")}`
+    "1b. Unauthenticated CORS preflight OPTIONS /batches succeeds with authorization + content-type",
+    (preflight.status === 204 || preflight.status === 200) && allowHeaders.includes("authorization") && allowHeaders.includes("content-type"),
+    `HTTP ${preflight.status}, headers="${allowHeaders}"`
+  );
+
+  const noAuthList = await pacedJson("GET", "/batches");
+  const noAuthCreate = await pacedJson("POST", "/batches", { venueName: "Hall", items: [{ name: "Dal", traysTotal: 2 }], ...VALID_COORDS });
+  const noAuthClaim = await pacedJson("POST", `/batches/${crypto.randomUUID()}/claim`, { items: [{ itemId: "item_1", qty: 1 }] });
+  runner.record(
+    "1c. Unauthenticated GET /batches, POST /batches, and POST /claim all return 401 Unauthorized",
+    noAuthList.status === 401 && noAuthCreate.status === 401 && noAuthClaim.status === 401,
+    `list:${noAuthList.status}, create:${noAuthCreate.status}, claim:${noAuthClaim.status}`
+  );
+
+  const volCreate = await pacedJson(
+    "POST",
+    "/batches",
+    { venueName: "Unauthorized Vol Post", items: [{ name: "Dal", traysTotal: 2 }], ...VALID_COORDS },
+    { token: tokens["vol-priya"] }
+  );
+  runner.record(
+    "1d. Volunteer (vol-priya) calling POST /batches is rejected (403 Forbidden)",
+    volCreate.status === 403,
+    `HTTP ${volCreate.status}, error="${volCreate.body?.error}"`
+  );
+
+  const volHostFields = await pacedJson("GET", "/batches?includeHostFields=true", undefined, { token: tokens["vol-priya"] });
+  runner.record(
+    "1e. Volunteer (vol-priya) calling GET /batches?includeHostFields=true is rejected (403 Forbidden)",
+    volHostFields.status === 403,
+    `HTTP ${volHostFields.status}, error="${volHostFields.body?.error}"`
+  );
+
+  const hostClaim = await pacedJson(
+    "POST",
+    `/batches/${crypto.randomUUID()}/claim`,
+    { items: [{ itemId: "item_1", qty: 1 }] },
+    { token: tokens["demo-host"] }
+  );
+  runner.record(
+    "1f. Host (demo-host) calling POST /batches/{id}/claim is rejected (403 Forbidden)",
+    hostClaim.status === 403,
+    `HTTP ${hostClaim.status}, error="${hostClaim.body?.error}"`
   );
 }
 
-async function verifyCreateValidationAndBatchCreation(runner) {
+async function verifyCreateValidationAndBatchCreation(runner, hostToken) {
   const malformedBodies = [
     ["malformed json", "{not-json"],
     ["json array", "[1,2]"],
@@ -62,6 +102,7 @@ async function verifyCreateValidationAndBatchCreation(runner) {
     const res = await pacedRaw("POST", "/batches", {
       headers: { "Content-Type": "application/json" },
       body,
+      token: hostToken,
     });
     badBodyStatuses.push(`${label}:${res.status}`);
   }
@@ -71,24 +112,11 @@ async function verifyCreateValidationAndBatchCreation(runner) {
     badBodyStatuses.join(", ")
   );
 
-  const tooManyItems = Array.from({ length: 16 }, (_, idx) => ({
-    name: `Dish ${idx + 1}`,
-    traysTotal: 1,
-  }));
+  const tooManyItems = Array.from({ length: 16 }, (_, idx) => ({ name: `Dish ${idx + 1}`, traysTotal: 1 }));
   const badCreatePayloads = [
     ["empty items", { venueName: "Hall", items: [], ...VALID_COORDS }],
     ["missing items", { venueName: "Hall", ...VALID_COORDS }],
-    [
-      "duplicate dish names",
-      {
-        venueName: "Hall",
-        items: [
-          { name: "Shahi Paneer", traysTotal: 5 },
-          { name: "shahi paneer", traysTotal: 3 },
-        ],
-        ...VALID_COORDS,
-      },
-    ],
+    ["duplicate dish names", { venueName: "Hall", items: [{ name: "Shahi Paneer", traysTotal: 5 }, { name: "shahi paneer", traysTotal: 3 }], ...VALID_COORDS }],
     ["qty 0", { venueName: "Hall", items: [{ name: "Dal", traysTotal: 0 }], ...VALID_COORDS }],
     ["qty float", { venueName: "Hall", items: [{ name: "Dal", traysTotal: 1.5 }], ...VALID_COORDS }],
     [">15 dishes", { venueName: "Hall", items: tooManyItems, ...VALID_COORDS }],
@@ -99,7 +127,7 @@ async function verifyCreateValidationAndBatchCreation(runner) {
 
   const badCreateStatuses = [];
   for (const [label, payload] of badCreatePayloads) {
-    const res = await pacedJson("POST", "/batches", payload);
+    const res = await pacedJson("POST", "/batches", payload, { token: hostToken });
     badCreateStatuses.push(`${label}:${res.status}`);
   }
   runner.record(
@@ -110,18 +138,20 @@ async function verifyCreateValidationAndBatchCreation(runner) {
 
   const expectedLat = 28.613939;
   const expectedLng = 77.209022;
-  const createRes = await pacedJson("POST", "/batches", {
-    venueName: "Multi-Item Split Banquet",
-    location: "South Extension, New Delhi",
-    lat: 28.6139391234,
-    lng: 77.2090219876,
-    items: [
-      { name: "Shahi Paneer", traysTotal: 12 },
-      { name: "Dal Makhani", traysTotal: 4 },
-    ],
-    safetyMinutes: 90,
-    demoMode: false,
-  });
+  const createRes = await pacedJson(
+    "POST",
+    "/batches",
+    {
+      venueName: "Multi-Item Split Banquet",
+      location: "South Extension, New Delhi",
+      lat: 28.6139391234,
+      lng: 77.2090219876,
+      items: [{ name: "Shahi Paneer", traysTotal: 12 }, { name: "Dal Makhani", traysTotal: 4 }],
+      safetyMinutes: 90,
+      demoMode: false,
+    },
+    { token: hostToken }
+  );
 
   const batch1 = createRes.body?.batch;
   const batch1Id = batch1?.batchId;
@@ -131,6 +161,7 @@ async function verifyCreateValidationAndBatchCreation(runner) {
     typeof batch1Id === "string" &&
     typeof pickupCode === "string" &&
     /^\d{4}$/.test(pickupCode) &&
+    batch1?.createdBy === "demo-host" &&
     batch1?.status === "OPEN" &&
     batch1?.traysTotal === 16 &&
     batch1?.traysAvailable === 16 &&
@@ -142,24 +173,21 @@ async function verifyCreateValidationAndBatchCreation(runner) {
     typeof createRes.body?.expiryExecutionArn === "string";
 
   runner.record(
-    "2c. POST /batches creates 12x Shahi Paneer + 4x Dal Makhani batch (201)",
+    "2c. Host (demo-host) POST /batches creates 12x Shahi Paneer + 4x Dal Makhani batch with createdBy (201)",
     createOk,
-    `HTTP ${createRes.status}, batchId=${batch1Id || "none"}, pin=${pickupCode || "missing"}, summary="${batch1?.foodSummary}"`
+    `HTTP ${createRes.status}, batchId=${batch1Id || "none"}, createdBy=${batch1?.createdBy}, pin=${pickupCode || "missing"}`
   );
-
-  if (!createOk) {
-    throw new Error(`Batch 1 creation failed: ${JSON.stringify(createRes.body)}`);
-  }
+  if (!createOk) throw new Error(`Batch 1 creation failed: ${JSON.stringify(createRes.body)}`);
 
   return { batch1Id, pickupCode, expectedLat, expectedLng };
 }
 
-async function verifyFeedPrivacyAndLimits(runner, { batch1Id, pickupCode, expectedLat, expectedLng }) {
-  const publicFeed = await pacedJson("GET", "/batches?limit=50");
+async function verifyFeedPrivacyAndLimits(runner, tokens, { batch1Id, pickupCode, expectedLat, expectedLng }) {
+  const publicFeed = await pacedJson("GET", "/batches?limit=50", undefined, { token: tokens["vol-priya"] });
   const publicBatches = publicFeed.body?.batches || [];
   const publicB1 = publicBatches.find((batch) => batch.batchId === batch1Id);
   runner.record(
-    "3a. GET /batches omits pickupCode everywhere and handles legacy rows cleanly",
+    "3a. Authenticated Volunteer GET /batches omits pickupCode everywhere and handles legacy rows cleanly",
     publicFeed.status === 200 &&
       Boolean(publicB1) &&
       publicBatches.every((batch) => !("pickupCode" in batch)) &&
@@ -169,17 +197,17 @@ async function verifyFeedPrivacyAndLimits(runner, { batch1Id, pickupCode, expect
     `HTTP ${publicFeed.status}, totalRows=${publicBatches.length}, legacyRows=${publicBatches.filter((b) => b.isLegacy).length}`
   );
 
-  const hostFeed = await pacedJson("GET", "/batches?includeHostFields=true&limit=50");
+  const hostFeed = await pacedJson("GET", "/batches?includeHostFields=true&limit=50", undefined, { token: tokens["demo-host"] });
   const hostB1 = (hostFeed.body?.batches || []).find((batch) => batch.batchId === batch1Id);
   runner.record(
-    "3b. GET /batches?includeHostFields=true includes pickupCode",
+    "3b. Host GET /batches?includeHostFields=true includes pickupCode",
     hostFeed.status === 200 && hostB1?.pickupCode === pickupCode,
     `HTTP ${hostFeed.status}, pinMatches=${hostB1?.pickupCode === pickupCode}`
   );
 
-  const lim1 = await pacedJson("GET", "/batches?limit=1");
-  const lim0 = await pacedJson("GET", "/batches?limit=0");
-  const limBad = await pacedJson("GET", "/batches?limit=abc");
+  const lim1 = await pacedJson("GET", "/batches?limit=1", undefined, { token: tokens["vol-priya"] });
+  const lim0 = await pacedJson("GET", "/batches?limit=0", undefined, { token: tokens["vol-priya"] });
+  const limBad = await pacedJson("GET", "/batches?limit=abc", undefined, { token: tokens["vol-priya"] });
   runner.record(
     "3c. GET /batches enforces ?limit pagination and rejects invalid limits (400)",
     lim1.status === 200 && (lim1.body?.batches?.length ?? 99) <= 1 && lim0.status === 400 && limBad.status === 400,
@@ -187,57 +215,50 @@ async function verifyFeedPrivacyAndLimits(runner, { batch1Id, pickupCode, expect
   );
 }
 
-async function verifyMultiVolunteerSplitFlow(runner, batch1Id) {
-  const unknownItemClaim = await pacedJson(
-    "POST",
-    `/batches/${encodeURIComponent(batch1Id)}/claim`,
-    { volunteerId: "vol-priya", items: [{ itemId: "item_99", qty: 1 }] }
-  );
-  const dupItemClaim = await pacedJson(
-    "POST",
-    `/batches/${encodeURIComponent(batch1Id)}/claim`,
-    { volunteerId: "vol-priya", items: [{ itemId: "item_1", qty: 1 }, { itemId: "item_1", qty: 1 }] }
-  );
-  const missingBatchClaim = await pacedJson(
-    "POST",
-    `/batches/${crypto.randomUUID()}/claim`,
-    { volunteerId: "vol-priya", items: [{ itemId: "item_1", qty: 1 }] }
-  );
+async function verifyMultiVolunteerSplitAndAntiSpoof(runner, tokens, batch1Id) {
+  const unknownItemClaim = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/claim`, { items: [{ itemId: "item_99", qty: 1 }] }, { token: tokens["vol-priya"] });
+  const dupItemClaim = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/claim`, { items: [{ itemId: "item_1", qty: 1 }, { itemId: "item_1", qty: 1 }] }, { token: tokens["vol-priya"] });
+  const missingBatchClaim = await pacedJson("POST", `/batches/${crypto.randomUUID()}/claim`, { items: [{ itemId: "item_1", qty: 1 }] }, { token: tokens["vol-priya"] });
   runner.record(
     "4a. Invalid claim inputs (400 unknown/dup itemId) and missing batch (404)",
     unknownItemClaim.status === 400 && dupItemClaim.status === 400 && missingBatchClaim.status === 404,
     `unknown:${unknownItemClaim.status}, dup:${dupItemClaim.status}, missing:${missingBatchClaim.status}`
   );
 
+  // Anti-spoofing proof: vol-priya tries to pass volunteerId: "vol-rohan" in JSON body; JWT MUST override it!
   const claimARes = await pacedJson(
     "POST",
     `/batches/${encodeURIComponent(batch1Id)}/claim`,
-    { volunteerId: "vol-priya", items: [{ itemId: "item_1", qty: 8 }, { itemId: "item_2", qty: 3 }] }
+    { volunteerId: "vol-rohan", items: [{ itemId: "item_1", qty: 8 }, { itemId: "item_2", qty: 3 }] },
+    { token: tokens["vol-priya"] }
   );
   const claimAId = claimARes.body?.claim?.claimId;
   runner.record(
-    "4b. Vol A claims 8 Paneer + 3 Dal -> PARTIALLY_CLAIMED (4+1 left, no PIN leak)",
+    "4b. Anti-spoof + partial claim: vol-priya passing body volunteerId='vol-rohan' records claim as 'vol-priya' (4+1 left, no PIN leak)",
     claimARes.status === 200 &&
       typeof claimAId === "string" &&
+      claimARes.body?.claim?.volunteerId === "vol-priya" &&
       claimARes.body?.batch?.status === "PARTIALLY_CLAIMED" &&
       claimARes.body?.batch?.traysAvailable === 5 &&
       claimARes.body?.batch?.items?.item_1?.traysAvailable === 4 &&
       claimARes.body?.batch?.items?.item_2?.traysAvailable === 1 &&
       !("pickupCode" in claimARes.body.batch) &&
       typeof claimARes.body?.noShowExecutionArn === "string",
-    `HTTP ${claimARes.status}, claimId=${claimAId}, status=${claimARes.body?.batch?.status}, avail=${claimARes.body?.batch?.traysAvailable}`
+    `HTTP ${claimARes.status}, recordedVol=${claimARes.body?.claim?.volunteerId}, claimId=${claimAId}, avail=${claimARes.body?.batch?.traysAvailable}`
   );
 
   const claimBRes = await pacedJson(
     "POST",
     `/batches/${encodeURIComponent(batch1Id)}/claim`,
-    { volunteerId: "vol-rohan", items: [{ itemId: "item_1", qty: 4 }, { itemId: "item_2", qty: 1 }] }
+    { items: [{ itemId: "item_1", qty: 4 }, { itemId: "item_2", qty: 1 }] },
+    { token: tokens["vol-rohan"] }
   );
   const claimBId = claimBRes.body?.claim?.claimId;
   runner.record(
-    "4c. Vol B claims remaining 4 Paneer + 1 Dal -> CLAIMED (0 left)",
+    "4c. Vol B (vol-rohan) claims remaining 4 Paneer + 1 Dal -> CLAIMED (0 left)",
     claimBRes.status === 200 &&
       typeof claimBId === "string" &&
+      claimBRes.body?.claim?.volunteerId === "vol-rohan" &&
       claimBRes.body?.batch?.status === "CLAIMED" &&
       claimBRes.body?.batch?.traysAvailable === 0 &&
       claimBRes.body?.batch?.items?.item_1?.traysAvailable === 0 &&
@@ -249,11 +270,12 @@ async function verifyMultiVolunteerSplitFlow(runner, batch1Id) {
   const claimCRes = await pacedJson(
     "POST",
     `/batches/${encodeURIComponent(batch1Id)}/claim`,
-    { volunteerId: "vol-aarav", items: [{ itemId: "item_1", qty: 2 }] }
+    { items: [{ itemId: "item_1", qty: 2 }] },
+    { token: tokens["vol-aarav"] }
   );
   const shortages = claimCRes.body?.details?.shortages;
   runner.record(
-    "4d. Vol C trying to claim 2 Paneer gets 409 Conflict with shortage details",
+    "4d. Vol C (vol-aarav) trying to claim 2 Paneer gets 409 Conflict with shortage details",
     claimCRes.status === 409 && Array.isArray(shortages) && shortages[0]?.itemId === "item_1" && shortages[0]?.available === 0,
     `HTTP ${claimCRes.status}, error="${claimCRes.body?.error}"`
   );
@@ -261,23 +283,23 @@ async function verifyMultiVolunteerSplitFlow(runner, batch1Id) {
   return { claimAId, claimBId };
 }
 
-async function verifyDoubleCancelAndLifecycles(runner, { batch1Id, pickupCode, claimAId, claimBId }) {
-  const missingClaimCancel = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/cancel`, { volunteerId: "vol-rohan" });
-  const unknownClaimCancel = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/cancel`, { volunteerId: "vol-rohan", claimId: "clm_nonexistent" });
-  const badPinCheckin = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/checkin`, { volunteerId: "vol-rohan", claimId: claimBId, pickupCode: "12a4" });
-  const unknownClaimDeliver = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/deliver`, { volunteerId: "vol-rohan", claimId: "clm_nonexistent" });
+async function verifyDoubleCancelAndLifecycles(runner, tokens, { batch1Id, pickupCode, claimAId, claimBId }) {
+  const missingClaimCancel = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/cancel`, {}, { token: tokens["vol-rohan"] });
+  const unknownClaimCancel = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/cancel`, { claimId: "clm_nonexistent" }, { token: tokens["vol-rohan"] });
+  const badPinCheckin = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/checkin`, { claimId: claimBId, pickupCode: "12a4" }, { token: tokens["vol-rohan"] });
+  const unknownClaimDeliver = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/deliver`, { claimId: "clm_nonexistent" }, { token: tokens["vol-rohan"] });
   runner.record(
     "5a. Missing claimId / malformed PIN rejected (400) and unknown claimId returns (404)",
     missingClaimCancel.status === 400 && badPinCheckin.status === 400 && unknownClaimCancel.status === 404 && unknownClaimDeliver.status === 404,
     `missingClaim:${missingClaimCancel.status}, badPin:${badPinCheckin.status}, unknownCancel:${unknownClaimCancel.status}, unknownDeliver:${unknownClaimDeliver.status}`
   );
 
-  const wrongCancel = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/cancel`, { volunteerId: "vol-rohan", claimId: claimAId });
+  const wrongCancel = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/cancel`, { claimId: claimAId }, { token: tokens["vol-rohan"] });
   runner.record("5b. Wrong volunteer /cancel on Vol A claim rejected (403)", wrongCancel.status === 403, `HTTP ${wrongCancel.status}`);
 
   const [cancel1, cancel2] = await Promise.all([
-    postJson(`/batches/${encodeURIComponent(batch1Id)}/cancel`, { volunteerId: "vol-priya", claimId: claimAId }),
-    postJson(`/batches/${encodeURIComponent(batch1Id)}/cancel`, { volunteerId: "vol-priya", claimId: claimAId }),
+    postJson(`/batches/${encodeURIComponent(batch1Id)}/cancel`, { claimId: claimAId }, { token: tokens["vol-priya"] }),
+    postJson(`/batches/${encodeURIComponent(batch1Id)}/cancel`, { claimId: claimAId }, { token: tokens["vol-priya"] }),
   ]);
   await sleep(DOUBLE_CANCEL_COOLDOWN_MS);
 
@@ -299,28 +321,29 @@ async function verifyDoubleCancelAndLifecycles(runner, { batch1Id, pickupCode, c
   const reclaimCRes = await pacedJson(
     "POST",
     `/batches/${encodeURIComponent(batch1Id)}/claim`,
-    { volunteerId: "vol-aarav", items: [{ itemId: "item_1", qty: 8 }, { itemId: "item_2", qty: 3 }] }
+    { items: [{ itemId: "item_1", qty: 8 }, { itemId: "item_2", qty: 3 }] },
+    { token: tokens["vol-aarav"] }
   );
   const claimCId = reclaimCRes.body?.claim?.claimId;
   runner.record(
-    "5d. Vol C re-claims released 8 Paneer + 3 Dal -> CLAIMED",
+    "5d. Vol C (vol-aarav) re-claims released 8 Paneer + 3 Dal -> CLAIMED",
     reclaimCRes.status === 200 && typeof claimCId === "string" && reclaimCRes.body?.batch?.status === "CLAIMED",
     `HTTP ${reclaimCRes.status}, claimId=${claimCId}`
   );
 
-  const wrongVolCheckin = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/checkin`, { volunteerId: "vol-aarav", claimId: claimBId, pickupCode });
+  const wrongVolCheckin = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/checkin`, { claimId: claimBId, pickupCode }, { token: tokens["vol-aarav"] });
   const wrongPin = pickupCode === "0000" ? "9999" : "0000";
-  const wrongPinCheckin = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/checkin`, { volunteerId: "vol-rohan", claimId: claimBId, pickupCode: wrongPin });
-  const skipDeliver = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/deliver`, { volunteerId: "vol-rohan", claimId: claimBId });
+  const wrongPinCheckin = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/checkin`, { claimId: claimBId, pickupCode: wrongPin }, { token: tokens["vol-rohan"] });
+  const skipDeliver = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/deliver`, { claimId: claimBId }, { token: tokens["vol-rohan"] });
   runner.record(
     "5e. Per-claim guards: wrong vol checkin (403), wrong PIN (403), skip deliver (409)",
     wrongVolCheckin.status === 403 && wrongPinCheckin.status === 403 && skipDeliver.status === 409,
     `wrongVol:${wrongVolCheckin.status}, wrongPin:${wrongPinCheckin.status}, skipDeliver:${skipDeliver.status}`
   );
 
-  const checkinBRes = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/checkin`, { volunteerId: "vol-rohan", claimId: claimBId, pickupCode });
-  const dupCheckinB = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/checkin`, { volunteerId: "vol-rohan", claimId: claimBId, pickupCode });
-  const cancelAfterCheckin = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/cancel`, { volunteerId: "vol-rohan", claimId: claimBId });
+  const checkinBRes = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/checkin`, { claimId: claimBId, pickupCode }, { token: tokens["vol-rohan"] });
+  const dupCheckinB = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/checkin`, { claimId: claimBId, pickupCode }, { token: tokens["vol-rohan"] });
+  const cancelAfterCheckin = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/cancel`, { claimId: claimBId }, { token: tokens["vol-rohan"] });
   runner.record(
     "5f. Vol B checks in with PIN; duplicate /checkin (409) and post-checkin /cancel (409) blocked",
     checkinBRes.status === 200 &&
@@ -333,9 +356,9 @@ async function verifyDoubleCancelAndLifecycles(runner, { batch1Id, pickupCode, c
     `checkin:${checkinBRes.status}, dupCheckin:${dupCheckinB.status}, postCheckinCancel:${cancelAfterCheckin.status}`
   );
 
-  const wrongDeliver = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/deliver`, { volunteerId: "vol-aarav", claimId: claimBId });
-  const deliverBRes = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/deliver`, { volunteerId: "vol-rohan", claimId: claimBId });
-  const dupDeliverB = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/deliver`, { volunteerId: "vol-rohan", claimId: claimBId });
+  const wrongDeliver = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/deliver`, { claimId: claimBId }, { token: tokens["vol-aarav"] });
+  const deliverBRes = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/deliver`, { claimId: claimBId }, { token: tokens["vol-rohan"] });
+  const dupDeliverB = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/deliver`, { claimId: claimBId }, { token: tokens["vol-rohan"] });
   runner.record(
     "5g. Vol B deliver flow: wrong vol (403), deliver (200), duplicate (409)",
     wrongDeliver.status === 403 &&
@@ -346,8 +369,8 @@ async function verifyDoubleCancelAndLifecycles(runner, { batch1Id, pickupCode, c
     `wrongVol:${wrongDeliver.status}, deliver:${deliverBRes.status}, dup:${dupDeliverB.status}`
   );
 
-  const checkinCRes = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/checkin`, { volunteerId: "vol-aarav", claimId: claimCId, pickupCode });
-  const deliverCRes = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/deliver`, { volunteerId: "vol-aarav", claimId: claimCId });
+  const checkinCRes = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/checkin`, { claimId: claimCId, pickupCode }, { token: tokens["vol-aarav"] });
+  const deliverCRes = await pacedJson("POST", `/batches/${encodeURIComponent(batch1Id)}/deliver`, { claimId: claimCId }, { token: tokens["vol-aarav"] });
   const finalEvents = (deliverCRes.body?.batch?.history || []).map((entry) => entry.event);
   runner.record(
     "5h. Vol C completes delivery -> batch status DELIVERED (16/16) with full history",
@@ -363,38 +386,40 @@ async function verifyDoubleCancelAndLifecycles(runner, { batch1Id, pickupCode, c
   );
 }
 
-async function verifyTenWayPartialRace(runner) {
-  const raceCreate = await pacedJson("POST", "/batches", {
-    venueName: "10-Way Partial Race Hall",
-    location: "Connaught Place, New Delhi",
-    lat: 28.631451,
-    lng: 77.219684,
-    items: [
-      { name: "Shahi Paneer", traysTotal: 12 },
-      { name: "Dal Makhani", traysTotal: 4 },
-    ],
-    safetyMinutes: 90,
-    demoMode: false,
-  });
+async function verifyTenWayPartialRace(runner, tokens) {
+  const raceCreate = await pacedJson(
+    "POST",
+    "/batches",
+    {
+      venueName: "10-Way Partial Race Hall",
+      location: "Connaught Place, New Delhi",
+      lat: 28.631451,
+      lng: 77.219684,
+      items: [{ name: "Shahi Paneer", traysTotal: 12 }, { name: "Dal Makhani", traysTotal: 4 }],
+      safetyMinutes: 90,
+      demoMode: false,
+    },
+    { token: tokens["demo-host"] }
+  );
   const raceBatchId = raceCreate.body?.batch?.batchId;
-  if (raceCreate.status !== 201 || !raceBatchId) {
-    throw new Error(`Race batch creation failed: ${JSON.stringify(raceCreate.body)}`);
-  }
+  if (raceCreate.status !== 201 || !raceBatchId) throw new Error(`Race batch creation failed: ${JSON.stringify(raceCreate.body)}`);
 
   await sleep(BURST_REFILL_MS);
 
+  const volNames = ["vol-priya", "vol-rohan", "vol-aarav", "vol-meera"];
   const raceRequests = Array.from({ length: 10 }, (_, idx) => ({
-    volunteerId: `race-vol-${idx + 1}`,
+    volunteerId: volNames[idx % volNames.length],
     paneer: idx < 5 ? 8 : 4,
     dal: idx < 5 ? 3 : 1,
   }));
 
   const raceResponses = await Promise.all(
     raceRequests.map(async (req) => {
-      const res = await postJson(`/batches/${encodeURIComponent(raceBatchId)}/claim`, {
-        volunteerId: req.volunteerId,
-        items: [{ itemId: "item_1", qty: req.paneer }, { itemId: "item_2", qty: req.dal }],
-      });
+      const res = await postJson(
+        `/batches/${encodeURIComponent(raceBatchId)}/claim`,
+        { items: [{ itemId: "item_1", qty: req.paneer }, { itemId: "item_2", qty: req.dal }] },
+        { token: tokens[req.volunteerId] }
+      );
       return { ...req, ...res };
     })
   );
@@ -406,11 +431,11 @@ async function verifyTenWayPartialRace(runner) {
   const claimedPaneer = raceWinners.reduce((sum, win) => sum + win.paneer, 0);
   const claimedDal = raceWinners.reduce((sum, win) => sum + win.dal, 0);
 
-  const postRaceFeed = await pacedJson("GET", "/batches?limit=50");
+  const postRaceFeed = await pacedJson("GET", "/batches?limit=50", undefined, { token: tokens["vol-priya"] });
   const raceBatchFinal = (postRaceFeed.body?.batches || []).find((batch) => batch.batchId === raceBatchId);
 
   runner.record(
-    "6. 10-way concurrent partial claim race: zero over-allocation, exact inventory",
+    "6. 10-way concurrent JWT partial claim race: zero over-allocation, exact inventory",
     raceOthers.length === 0 &&
       raceWinners.length >= 1 &&
       raceWinners.length + raceConflicts.length === 10 &&
@@ -425,13 +450,13 @@ async function verifyTenWayPartialRace(runner) {
   );
 }
 
-async function verifyAlertSubscription(runner) {
-  const emptySub = await pacedJson("POST", "/alerts/subscribe", {});
-  const badSub = await pacedJson("POST", "/alerts/subscribe", { email: "not-an-email" });
+async function verifyAlertSubscription(runner, volToken) {
+  const emptySub = await pacedJson("POST", "/alerts/subscribe", { email: "" }, { token: volToken });
+  const badSub = await pacedJson("POST", "/alerts/subscribe", { email: "not-an-email" }, { token: volToken });
   requireEnv("TEST_EMAIL");
-  const goodSub = await pacedJson("POST", "/alerts/subscribe", { email: process.env.TEST_EMAIL });
+  const goodSub = await pacedJson("POST", "/alerts/subscribe", { email: process.env.TEST_EMAIL }, { token: volToken });
   runner.record(
-    "7. POST /alerts/subscribe rejects missing/invalid (400) and accepts TEST_EMAIL (200)",
+    "7. Authenticated POST /alerts/subscribe rejects blank/invalid (400) and accepts TEST_EMAIL (200)",
     emptySub.status === 400 && badSub.status === 400 && goodSub.status === 200 && goodSub.body?.status === "pending_confirmation",
     `empty:${emptySub.status}, invalid:${badSub.status}, valid:${goodSub.status}`
   );
@@ -439,16 +464,18 @@ async function verifyAlertSubscription(runner) {
 
 async function main() {
   console.log(`Target API: ${API_BASE_URL}`);
+  console.log("Authenticating Cognito demo accounts (demo-host, vol-priya, vol-rohan, vol-aarav, vol-meera)...");
+  const tokens = await getDemoTokens();
   console.log("------------------------------------------------------------");
 
   const runner = createTestRunner();
-  await verifyHealthAndCors(runner);
-  const created = await verifyCreateValidationAndBatchCreation(runner);
-  await verifyFeedPrivacyAndLimits(runner, created);
-  const { claimAId, claimBId } = await verifyMultiVolunteerSplitFlow(runner, created.batch1Id);
-  await verifyDoubleCancelAndLifecycles(runner, { ...created, claimAId, claimBId });
-  await verifyTenWayPartialRace(runner);
-  await verifyAlertSubscription(runner);
+  await verifyHealthCorsAndJwtGuards(runner, tokens);
+  const created = await verifyCreateValidationAndBatchCreation(runner, tokens["demo-host"]);
+  await verifyFeedPrivacyAndLimits(runner, tokens, created);
+  const { claimAId, claimBId } = await verifyMultiVolunteerSplitAndAntiSpoof(runner, tokens, created.batch1Id);
+  await verifyDoubleCancelAndLifecycles(runner, tokens, { ...created, claimAId, claimBId });
+  await verifyTenWayPartialRace(runner, tokens);
+  await verifyAlertSubscription(runner, tokens["vol-priya"]);
   runner.summarize();
 }
 

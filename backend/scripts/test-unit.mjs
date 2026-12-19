@@ -1,6 +1,13 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  getAuthContext,
+  parseCognitoGroups,
+  requireAuth,
+  requireGroup,
+  ROLE_GROUPS,
+} from "../src/lib/auth.mjs";
+import {
   BATCH_STATUS,
   buildAlertDishLines,
   buildClaimRefundUpdateParams,
@@ -38,27 +45,53 @@ describe("request parsing and input validation", () => {
     }
   });
 
-  it("parses volunteer and claim actions with trimming and strict checks", () => {
+  it("parses volunteer and claim actions without requiring volunteerId in request body", () => {
     const vOk = parseVolunteerAction({
       pathParameters: { batchId: " b-1 " },
-      body: JSON.stringify({ volunteerId: " vol-priya ", extra: 9 }),
+      body: JSON.stringify({ volunteerId: "ignored-spoof", extra: 9 }),
     });
     assert.equal(vOk.batchId, "b-1");
-    assert.equal(vOk.volunteerId, "vol-priya");
     assert.equal(vOk.data.extra, 9);
+    assert.equal("volunteerId" in vOk, false);
 
-    assert.ok(parseVolunteerAction({ pathParameters: {}, body: '{"volunteerId":"v"}' }).error);
-    assert.ok(parseVolunteerAction({ pathParameters: { batchId: "  " }, body: '{"volunteerId":"v"}' }).error);
-    assert.ok(parseVolunteerAction({ pathParameters: { batchId: "b-1" }, body: '{"volunteerId":"  "}' }).error);
-    assert.ok(parseVolunteerAction({ pathParameters: { batchId: "b-1" }, body: '{"volunteerId":123}' }).error);
+    assert.ok(parseVolunteerAction({ pathParameters: {}, body: '{"extra":1}' }).error);
+    assert.ok(parseVolunteerAction({ pathParameters: { batchId: "  " }, body: '{"extra":1}' }).error);
+    assert.ok(parseVolunteerAction({ pathParameters: { batchId: "b-1" }, body: "{bad" }).error);
 
     const cOk = parseClaimAction({
       pathParameters: { batchId: "b-1" },
-      body: JSON.stringify({ volunteerId: "vol-1", claimId: " clm_abc " }),
+      body: JSON.stringify({ claimId: " clm_abc " }),
     });
     assert.equal(cOk.claimId, "clm_abc");
-    assert.ok(parseClaimAction({ pathParameters: { batchId: "b-1" }, body: '{"volunteerId":"vol-1"}' }).error);
-    assert.ok(parseClaimAction({ pathParameters: { batchId: "b-1" }, body: '{"volunteerId":"vol-1","claimId":" "}' }).error);
+    assert.ok(parseClaimAction({ pathParameters: { batchId: "b-1" }, body: "{}" }).error);
+    assert.ok(parseClaimAction({ pathParameters: { batchId: "b-1" }, body: '{"claimId":" "}' }).error);
+  });
+
+  it("parses Cognito JWT groups across array and API Gateway HTTP API v2 string formats", () => {
+    assert.deepEqual(parseCognitoGroups(["Hosts"]), ["Hosts"]);
+    assert.deepEqual(parseCognitoGroups("[Hosts]"), ["Hosts"]);
+    assert.deepEqual(parseCognitoGroups("[Hosts Volunteers]"), ["Hosts", "Volunteers"]);
+    assert.deepEqual(parseCognitoGroups("Hosts,Volunteers"), ["Hosts", "Volunteers"]);
+    assert.deepEqual(parseCognitoGroups("[]"), []);
+    assert.deepEqual(parseCognitoGroups(""), []);
+    assert.deepEqual(parseCognitoGroups(null), []);
+
+    assert.equal(getAuthContext({}), null);
+    assert.equal(requireAuth({}).ok, false);
+    assert.equal(requireAuth({}).response.statusCode, 401);
+
+    const hostEvt = {
+      requestContext: { authorizer: { jwt: { claims: { sub: "s-1", "cognito:username": "demo-host", email: "Host@Example.ORG", "cognito:groups": "[Hosts]" } } } },
+    };
+    const ctx = getAuthContext(hostEvt);
+    assert.equal(ctx.username, "demo-host");
+    assert.equal(ctx.email, "host@example.org");
+    assert.equal(ctx.isHost, true);
+    assert.equal(ctx.isVolunteer, false);
+    assert.equal(requireGroup(hostEvt, ROLE_GROUPS.HOSTS).ok, true);
+    const forbidden = requireGroup(hostEvt, ROLE_GROUPS.VOLUNTEERS);
+    assert.equal(forbidden.ok, false);
+    assert.equal(forbidden.response.statusCode, 403);
   });
 
   it("validates 4-digit pickup PIN strings strictly", () => {

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { PutCommand } from "@aws-sdk/lib-dynamodb";
+import { requireGroup, ROLE_GROUPS } from "../lib/auth.mjs";
 import { getDdb, publishBatchAlert, startWorkflow } from "../lib/aws.mjs";
 import { BATCH_STATUS, BATCH_TTL_SECONDS, buildFoodSummary, createHistoryEntry, DEFAULT_SAFETY_MINUTES, DEMO_EXPIRY_SECONDS, ENTITY_TYPE_BATCH, errorResponse, formatBatch, HISTORY_EVENT, json, MS_PER_MINUTE, MS_PER_SECOND, parseJsonBody, PIN_MAX_EXCLUSIVE, PIN_MIN, pluralizeTrays, SECONDS_PER_MINUTE, validateBatchItems, validateCoordinates } from "../lib/domain.mjs";
 
@@ -26,20 +27,23 @@ function validatePayload(body) {
 }
 
 export const handler = async (event) => {
+  const authRes = requireGroup(event, ROLE_GROUPS.HOSTS);
+  if (!authRes.ok) return authRes.response;
+
   const { data, error } = parseJsonBody(event);
   if (error) return errorResponse(400, error);
   const { value, errors } = validatePayload(data);
   if (errors) return errorResponse(400, "Invalid batch payload", errors);
 
-  const createdAt = Date.now(), itemOrder = value.items.map((_, i) => `item_${i + 1}`);
+  const createdAt = Date.now(), createdBy = authRes.auth.username, itemOrder = value.items.map((_, i) => `item_${i + 1}`);
   const items = Object.fromEntries(value.items.map((d, i) => [itemOrder[i], { itemId: itemOrder[i], name: d.name, traysTotal: d.traysTotal, traysAvailable: d.traysTotal }]));
   const batch = {
-    batchId: crypto.randomUUID(), entityType: ENTITY_TYPE_BATCH, venueName: value.venueName, foodSummary: value.foodSummary, location: value.location,
+    batchId: crypto.randomUUID(), entityType: ENTITY_TYPE_BATCH, createdBy, venueName: value.venueName, foodSummary: value.foodSummary, location: value.location,
     lat: value.lat, lng: value.lng, items, itemOrder, traysTotal: value.traysTotal, traysAvailable: value.traysTotal,
     status: BATCH_STATUS.OPEN, expired: false, pickupCode: crypto.randomInt(PIN_MIN, PIN_MAX_EXCLUSIVE).toString(), claims: {}, demoMode: value.demoMode,
     createdAt, expiresAt: value.demoMode ? createdAt + DEMO_EXPIRY_SECONDS * MS_PER_SECOND : createdAt + value.safetyMinutes * MS_PER_MINUTE,
     ttl: Math.floor(createdAt / MS_PER_SECOND) + BATCH_TTL_SECONDS,
-    history: [createHistoryEntry({ event: HISTORY_EVENT.CREATED, at: createdAt, actor: value.venueName, note: `Posted ${value.traysTotal} trays (${value.foodSummary})` })],
+    history: [createHistoryEntry({ event: HISTORY_EVENT.CREATED, at: createdAt, actor: createdBy, note: `Posted ${value.traysTotal} trays (${value.foodSummary})` })],
   };
 
   try { await getDdb().send(new PutCommand({ TableName: process.env.TABLE_NAME, Item: batch })); }

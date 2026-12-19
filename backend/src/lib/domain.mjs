@@ -49,9 +49,7 @@ export function parseVolunteerAction(event) {
   const batchId = trimStr(event?.pathParameters?.batchId);
   if (!batchId) return { error: "batchId path parameter is required" };
   const { data, error } = parseJsonBody(event);
-  if (error) return { error };
-  const volunteerId = trimStr(data.volunteerId);
-  return volunteerId ? { batchId, volunteerId, data } : { error: "volunteerId is required and must be a non-empty string" };
+  return error ? { error } : { batchId, data };
 }
 
 export function parseClaimAction(event) {

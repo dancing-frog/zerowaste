@@ -1,13 +1,15 @@
+import { CognitoIdentityProviderClient } from "@aws-sdk/client-cognito-identity-provider";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, GetCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { PublishCommand, SNSClient } from "@aws-sdk/client-sns";
 import { SFNClient, StartExecutionCommand } from "@aws-sdk/client-sfn";
 import { buildAlertDishLines, buildMapsDirectionsUrl, createHistoryEntry, errorResponse, formatVolunteerClaimPayload, json, SNS_MAX_SUBJECT_LEN } from "./domain.mjs";
 
-let ddb, sns, sfn;
+let ddb, sns, sfn, cognito;
 export const getDdb = () => (ddb ??= DynamoDBDocumentClient.from(new DynamoDBClient({})));
 export const getSns = () => (sns ??= new SNSClient({}));
 export const getSfn = () => (sfn ??= new SFNClient({}));
+export const getCognito = () => (cognito ??= new CognitoIdentityProviderClient({}));
 
 export async function getBatchConsistent(batchId) {
   const { Item } = await getDdb().send(new GetCommand({ TableName: process.env.TABLE_NAME, Key: { batchId }, ConsistentRead: true }));

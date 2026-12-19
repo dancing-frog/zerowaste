@@ -1,12 +1,16 @@
 import { UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { requireGroup, ROLE_GROUPS } from "../lib/auth.mjs";
 import { getBatchConsistent, getDdb, publishBatchAlert } from "../lib/aws.mjs";
 import { BATCH_STATUS, buildClaimRefundUpdateParams, CLAIM_STATUS, createHistoryEntry, errorResponse, formatVolunteerClaimPayload, HISTORY_EVENT, isBatchExpired, isMultiItemBatch, json, parseClaimAction, pluralizeTrays } from "../lib/domain.mjs";
 
 export const handler = async (event) => {
-  const { batchId, volunteerId, claimId, error } = parseClaimAction(event);
+  const authRes = requireGroup(event, ROLE_GROUPS.VOLUNTEERS);
+  if (!authRes.ok) return authRes.response;
+
+  const { batchId, claimId, error } = parseClaimAction(event);
   if (error) return errorResponse(400, error);
 
-  const now = Date.now();
+  const volunteerId = authRes.auth.username, now = Date.now();
   let current;
   try { current = await getBatchConsistent(batchId); }
   catch (err) { console.error(`Failed to read batch ${batchId} for cancel:`, err); return errorResponse(500, "Failed to read batch state"); }

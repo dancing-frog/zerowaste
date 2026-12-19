@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { requireGroup, ROLE_GROUPS } from "../lib/auth.mjs";
 import { getDdb, inspectBatchOnConflict, startWorkflow } from "../lib/aws.mjs";
 import { BATCH_STATUS, CLAIM_ID_HEX_LEN, CLAIM_STATUS, createHistoryEntry, DEMO_NOSHOW_SECONDS, errorResponse, formatVolunteerClaimPayload, HISTORY_EVENT, isBatchExpired, isMultiItemBatch, json, MS_PER_SECOND, parseVolunteerAction, STANDARD_NOSHOW_SECONDS, validateClaimItems } from "../lib/domain.mjs";
 
@@ -22,10 +23,15 @@ function buildClaimCommand({ batchId, claimId, volunteerId, items, totalQty, now
 }
 
 export const handler = async (event) => {
-  const { batchId, volunteerId, data, error } = parseVolunteerAction(event);
+  const authRes = requireGroup(event, ROLE_GROUPS.VOLUNTEERS);
+  if (!authRes.ok) return authRes.response;
+
+  const { batchId, data, error } = parseVolunteerAction(event);
   if (error) return errorResponse(400, error);
   const { items, totalQty, error: itemsError } = validateClaimItems(data.items);
   if (itemsError) return errorResponse(400, itemsError);
+
+  const volunteerId = authRes.auth.username;
 
   const now = Date.now(), claimId = `clm_${crypto.randomUUID().replace(/-/g, "").slice(0, CLAIM_ID_HEX_LEN)}`;
   try {

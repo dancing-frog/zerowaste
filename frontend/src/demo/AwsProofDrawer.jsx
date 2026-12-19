@@ -25,7 +25,9 @@ export default function AwsProofDrawer({ lastSyncedAt }) {
           <span className="mono" style={{ fontSize: "11px", color: "var(--ink-slate-muted)" }}>{expanded ? "Collapse" : "Expand"}</span>
         </button>
         <div className="proof-drawer__meta">
-          <span>GSI: BatchesByCreatedAt</span><span>Sync: {formatTimestamp(lastSyncedAt)}</span>
+          <span>GSI: BatchesByCreatedAt</span>
+          <span>Sync: {formatTimestamp(lastSyncedAt)}</span>
+          {latest?.meta?.principal && <span>JWT: {latest.meta.principal}</span>}
           {latest && <span>Last: {latest.method} HTTP {latest.status || "ERR"} ({latest.durationMs} ms)</span>}
         </div>
       </div>
@@ -33,13 +35,16 @@ export default function AwsProofDrawer({ lastSyncedAt }) {
         <div className="proof-drawer__body">
           {!traces.length ? <p className="mono" style={{ fontSize: "12px", color: "var(--ink-slate-muted)" }}>Waiting for live API requests...</p> : (
             <table className="trace-table">
-              <thead><tr><th>Time</th><th>Method</th><th>Route</th><th>Status</th><th>Latency</th><th>AWS Proof / Step Functions</th></tr></thead>
+              <thead><tr><th>Time</th><th>Principal</th><th>Method</th><th>Route</th><th>Status</th><th>Latency</th><th>AWS Proof / Step Functions</th></tr></thead>
               <tbody>
                 {traces.map((t) => {
                   const expiryId = shortArnId(t.meta?.expiryExecutionArn), noShowId = shortArnId(t.meta?.noShowExecutionArn);
                   return (
                     <tr key={t.id}>
-                      <td>{formatTimestamp(t.at)}</td><td>{t.method}</td><td>{t.path}</td>
+                      <td>{formatTimestamp(t.at)}</td>
+                      <td>{t.meta?.principal || "anon"}</td>
+                      <td>{t.method}</td>
+                      <td>{t.path}</td>
                       <td><span className={`trace-pill trace-pill--${pillMod(t.status)}`}>{t.status > 0 ? `HTTP ${t.status}` : "NET ERR"}</span></td>
                       <td>{t.durationMs} ms</td>
                       <td>

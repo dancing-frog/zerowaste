@@ -81,12 +81,14 @@ after(async () => {
 });
 
 describe("React component SSR smoke tests (all landing, workspace, and demo views)", () => {
-  it("renders LandingPage with all 9 sections, zero Before/After labels, Food Rescue brand, and 8 stickers", async () => {
+  it("renders LandingPage with Login + Demo buttons (when enabled), all 9 sections, Food Rescue brand, and 8 stickers", async () => {
     const { default: LandingPage } = await vite.ssrLoadModule("/src/components/LandingPage.jsx");
-    const html = renderToStaticMarkup(React.createElement(LandingPage, { demoToolsEnabled: true, onEnterApp: () => {} }));
+    const html = renderToStaticMarkup(React.createElement(LandingPage, { showDemoEntry: true, onEnterApp: () => {} }));
 
     assert.match(html, /ZeroWaste/);
     assert.match(html, /Food Rescue/);
+    assert.match(html, />Login</);
+    assert.match(html, />Demo</);
     assert.doesNotMatch(html, /Winter Food Rescue/);
     assert.doesNotMatch(html, />Before<|>After</);
     for (const id of ["live-snapshot", "how-it-works", "surplus-estimator", "safety-controls", "night-walkthrough", "common-questions"]) {
@@ -97,18 +99,31 @@ describe("React component SSR smoke tests (all landing, workspace, and demo view
     assert.match(html, /KITCHEN STICKER TRAY/);
     assert.equal((html.match(/class="sticker-item"/g) || []).length, 8);
     assert.doesNotMatch(html, /Built for closing time at 11:30 PM/);
+
+    const prodHtml = renderToStaticMarkup(React.createElement(LandingPage, { showDemoEntry: false, onEnterApp: () => {} }));
+    assert.match(prodHtml, />Login</);
+    assert.doesNotMatch(prodHtml, />Demo</);
   });
 
-  it("renders TopBar, ToastStack, BatchCard, VolunteerDispatch, and HostPortal with pickupCode isolation", async () => {
+  it("renders AuthModal, TopBar, ToastStack, BatchCard, VolunteerDispatch, and HostPortal with pickupCode isolation", async () => {
+    const { default: AuthModal } = await vite.ssrLoadModule("/src/components/AuthModal.jsx");
     const { default: TopBar } = await vite.ssrLoadModule("/src/components/TopBar.jsx");
     const { default: ToastStack } = await vite.ssrLoadModule("/src/components/ToastStack.jsx");
     const { default: BatchCard, PastOrderCard } = await vite.ssrLoadModule("/src/components/BatchCard.jsx");
     const { default: VolunteerDispatch } = await vite.ssrLoadModule("/src/components/VolunteerDispatch.jsx");
     const { default: HostPortal, HostClaimedCard, PostBatchModal } = await vite.ssrLoadModule("/src/components/HostPortal.jsx");
 
-    const topHtml = renderToStaticMarkup(React.createElement(TopBar, { lastSyncedAt: 1700000000000, isSyncing: false, syncError: null, localNowMs: 1700000005000, showDemoToggle: true, demoActive: true }));
+    const authHtml = renderToStaticMarkup(React.createElement(AuthModal, { showDemoEntry: true, onNavigateHome: () => {} }));
+    assert.match(authHtml, /Sign In/);
+    assert.match(authHtml, /Create Account/);
+    assert.match(authHtml, /Try Demo Mode/);
+    assert.match(authHtml, /Back to Home/);
+
+    const topHtml = renderToStaticMarkup(React.createElement(TopBar, { lastSyncedAt: 1700000000000, isSyncing: false, syncError: null, localNowMs: 1700000005000, authUser: { username: "vol-priya", role: "Volunteers" }, showDemoToggle: true, demoActive: true }));
     assert.match(topHtml, /Demo · ON/);
     assert.match(topHtml, /Email Alerts/);
+    assert.match(topHtml, /vol-priya/);
+    assert.match(topHtml, /Sign Out/);
     assert.doesNotMatch(topHtml, /brand__logo/);
 
     const toastHtml = renderToStaticMarkup(React.createElement(ToastStack, { toasts: [{ id: "t1", status: 409, tone: "error", title: "Conflict", detail: "Blocked" }], onDismiss: () => {} }));
@@ -195,6 +210,7 @@ describe("React component SSR smoke tests (all landing, workspace, and demo view
     const barHtml = renderToStaticMarkup(React.createElement(DemoControlBar, { activeTab: "arena", volunteerId: "vol-priya", onSelectTab: () => {}, onChangeVolunteerId: () => {} }));
     assert.match(barHtml, /Concurrency Arena/);
     assert.match(barHtml, /vol-priya/);
+    assert.doesNotMatch(barHtml, /<input/);
 
     const arenaHtml = renderToStaticMarkup(React.createElement(ConcurrencyArena, { batches: [SAMPLE_BATCH], onRefreshBatches: () => {}, onPushToast: () => {} }));
     assert.match(arenaHtml, /Multi-Item Partial Claim Concurrency Arena/);
@@ -205,18 +221,33 @@ describe("React component SSR smoke tests (all landing, workspace, and demo view
     assert.match(drawerHtml, /BatchesByCreatedAt/);
   });
 
-  it("renders App root route (/) as LandingPage and (/app) as Dispatch Workspace", async () => {
+  it("renders App root route (/) as LandingPage, (/app) unauthenticated as AuthModal, and (/app) authenticated role-locked", async () => {
     const { default: App } = await vite.ssrLoadModule("/src/App.jsx");
 
     globalThis.window.location.pathname = "/";
+    globalThis.window.sessionStorage.getItem = () => null;
     const homeHtml = renderToStaticMarkup(React.createElement(App));
     assert.match(homeHtml, /id="live-snapshot"/);
     assert.match(homeHtml, /KITCHEN STICKER TRAY/);
 
     globalThis.window.location.pathname = "/app";
-    const appHtml = renderToStaticMarkup(React.createElement(App));
-    assert.match(appHtml, /Volunteer Dispatch/);
-    assert.match(appHtml, /Email Alerts/);
-    assert.doesNotMatch(appHtml, /KITCHEN STICKER TRAY/);
+    const unauthAppHtml = renderToStaticMarkup(React.createElement(App));
+    assert.match(unauthAppHtml, /Sign in to ZeroWaste/);
+    assert.doesNotMatch(unauthAppHtml, /Volunteer Dispatch/);
+
+    const volSession = JSON.stringify({ username: "real-vol", role: "Volunteers", groups: ["Volunteers"], idToken: "a.b.c", expiresAt: Date.now() + 3600_000 });
+    globalThis.window.sessionStorage.getItem = () => volSession;
+    const volAppHtml = renderToStaticMarkup(React.createElement(App));
+    assert.match(volAppHtml, /Volunteer Dispatch/);
+    assert.match(volAppHtml, /real-vol/);
+    assert.doesNotMatch(volAppHtml, /\+ Post Food/);
+
+    const hostSession = JSON.stringify({ username: "real-host", role: "Hosts", groups: ["Hosts"], idToken: "a.b.c", expiresAt: Date.now() + 3600_000 });
+    globalThis.window.sessionStorage.getItem = () => hostSession;
+    const hostAppHtml = renderToStaticMarkup(React.createElement(App));
+    assert.match(hostAppHtml, /\+ Post Food/);
+    assert.match(hostAppHtml, /real-host/);
+    assert.doesNotMatch(hostAppHtml, /Volunteer Dispatch/);
+    globalThis.window.sessionStorage.getItem = () => null;
   });
 });

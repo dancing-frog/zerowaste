@@ -2,6 +2,7 @@ import {
   API_BASE_URL,
   waitWithProgress,
   requestJson,
+  getDemoTokens,
   createTestRunner,
 } from "./test-helpers.mjs";
 
@@ -9,29 +10,29 @@ const STALE_TIMER_SEPARATION_SEC = 8;
 const NOSHOW_CHECK_WAIT_SEC = 16;
 const DEMO_EXPIRY_WAIT_BUFFER_MS = 96000;
 
-async function fetchBatchMap() {
-  const res = await requestJson("GET", "/batches?limit=50");
+async function fetchBatchMap(token) {
+  const res = await requestJson("GET", "/batches?limit=50", undefined, { token });
   if (res.status !== 200 || !Array.isArray(res.body?.batches)) {
-    throw new Error(
-      `GET /batches failed with HTTP ${res.status}: ${JSON.stringify(res.body)}`
-    );
+    throw new Error(`GET /batches failed with HTTP ${res.status}: ${JSON.stringify(res.body)}`);
   }
   return new Map(res.body.batches.map((batch) => [batch.batchId, batch]));
 }
 
-async function setupPartialSplitBatchA(runner) {
+async function setupPartialSplitBatchA(runner, tokens) {
   const createdAtLocal = Date.now();
-  const createA = await requestJson("POST", "/batches", {
-    venueName: "StepFn Multi-Claim Venue A",
-    location: "Chhatarpur, New Delhi",
-    lat: 28.504126,
-    lng: 77.184612,
-    items: [
-      { name: "Shahi Paneer", traysTotal: 12 },
-      { name: "Dal Makhani", traysTotal: 4 },
-    ],
-    demoMode: true,
-  });
+  const createA = await requestJson(
+    "POST",
+    "/batches",
+    {
+      venueName: "StepFn Multi-Claim Venue A",
+      location: "Chhatarpur, New Delhi",
+      lat: 28.504126,
+      lng: 77.184612,
+      items: [{ name: "Shahi Paneer", traysTotal: 12 }, { name: "Dal Makhani", traysTotal: 4 }],
+      demoMode: true,
+    },
+    { token: tokens["demo-host"] }
+  );
 
   const batchAId = createA.body?.batch?.batchId;
   const batchAPin = createA.body?.batch?.pickupCode;
@@ -47,39 +48,28 @@ async function setupPartialSplitBatchA(runner) {
     createAOk,
     `HTTP ${createA.status}, batchId=${batchAId || "none"}, pin=${batchAPin || "missing"}`
   );
-  if (!createAOk) {
-    throw new Error(`Batch A creation failed: ${JSON.stringify(createA.body)}`);
-  }
+  if (!createAOk) throw new Error(`Batch A creation failed: ${JSON.stringify(createA.body)}`);
 
   const claimHeroA = await requestJson(
     "POST",
     `/batches/${encodeURIComponent(batchAId)}/claim`,
-    {
-      volunteerId: "vol-hero",
-      items: [
-        { itemId: "item_1", qty: 8 },
-        { itemId: "item_2", qty: 3 },
-      ],
-    }
+    { items: [{ itemId: "item_1", qty: 8 }, { itemId: "item_2", qty: 3 }] },
+    { token: tokens["vol-priya"] }
   );
   const heroClaimId = claimHeroA.body?.claim?.claimId;
 
   const checkinHeroA = await requestJson(
     "POST",
     `/batches/${encodeURIComponent(batchAId)}/checkin`,
-    { volunteerId: "vol-hero", claimId: heroClaimId, pickupCode: batchAPin }
+    { claimId: heroClaimId, pickupCode: batchAPin },
+    { token: tokens["vol-priya"] }
   );
 
   const claimNoShowA = await requestJson(
     "POST",
     `/batches/${encodeURIComponent(batchAId)}/claim`,
-    {
-      volunteerId: "vol-noshow",
-      items: [
-        { itemId: "item_1", qty: 4 },
-        { itemId: "item_2", qty: 1 },
-      ],
-    }
+    { items: [{ itemId: "item_1", qty: 4 }, { itemId: "item_2", qty: 1 }] },
+    { token: tokens["vol-rohan"] }
   );
   const noShowClaimId = claimNoShowA.body?.claim?.claimId;
 
@@ -92,40 +82,45 @@ async function setupPartialSplitBatchA(runner) {
     claimNoShowA.body?.batch?.traysAvailable === 0;
 
   runner.record(
-    "2. Batch A split: vol-hero checks in (8+3), vol-noshow claims (4+1)",
+    "2. Batch A split: vol-priya checks in (8+3), vol-rohan claims (4+1)",
     setupAOk,
     `heroClaim=${heroClaimId}(CHECKED_IN), noShowClaim=${noShowClaimId}(CLAIMED)`
   );
-  if (!setupAOk) {
-    throw new Error("Batch A split setup failed");
-  }
+  if (!setupAOk) throw new Error("Batch A split setup failed");
 
   return { batchAId, heroClaimId, noShowClaimId, createdAtLocal };
 }
 
-async function setupStaleTimerBatchB(runner) {
+async function setupStaleTimerBatchB(runner, tokens) {
   const createdAtLocal = Date.now();
-  const createB = await requestJson("POST", "/batches", {
-    venueName: "StepFn Stale-Timer Partial Venue B",
-    location: "Dwarka Sector 10, New Delhi",
-    lat: 28.581942,
-    lng: 77.058814,
-    items: [{ name: "Veg Biryani", traysTotal: 10 }],
-    demoMode: true,
-  });
+  const createB = await requestJson(
+    "POST",
+    "/batches",
+    {
+      venueName: "StepFn Stale-Timer Partial Venue B",
+      location: "Dwarka Sector 10, New Delhi",
+      lat: 28.581942,
+      lng: 77.058814,
+      items: [{ name: "Veg Biryani", traysTotal: 10 }],
+      demoMode: true,
+    },
+    { token: tokens["demo-host"] }
+  );
 
   const batchBId = createB.body?.batch?.batchId;
   const batchBPin = createB.body?.batch?.pickupCode;
   const claimBFirst = await requestJson(
     "POST",
     `/batches/${encodeURIComponent(batchBId)}/claim`,
-    { volunteerId: "vol-first", items: [{ itemId: "item_1", qty: 6 }] }
+    { items: [{ itemId: "item_1", qty: 6 }] },
+    { token: tokens["vol-aarav"] }
   );
   const firstClaimId = claimBFirst.body?.claim?.claimId;
   const cancelBFirst = await requestJson(
     "POST",
     `/batches/${encodeURIComponent(batchBId)}/cancel`,
-    { volunteerId: "vol-first", claimId: firstClaimId }
+    { claimId: firstClaimId },
+    { token: tokens["vol-aarav"] }
   );
 
   const setupBOk =
@@ -135,48 +130,39 @@ async function setupStaleTimerBatchB(runner) {
     cancelBFirst.body?.batch?.traysAvailable === 10;
 
   runner.record(
-    "3. Batch B stale-timer setup: create (10x Biryani) -> vol-first claim (6) -> cancel",
+    "3. Batch B stale-timer setup: create (10x Biryani) -> vol-aarav claim (6) -> cancel",
     setupBOk,
     `create:${createB.status}, claim:${claimBFirst.status}, cancel:${cancelBFirst.status}`
   );
-  if (!setupBOk) {
-    throw new Error("Batch B setup failed");
-  }
+  if (!setupBOk) throw new Error("Batch B setup failed");
 
-  await waitWithProgress(
-    STALE_TIMER_SEPARATION_SEC,
-    "separate stale timer #1 from vol-second timer #2 on Batch B"
-  );
+  await waitWithProgress(STALE_TIMER_SEPARATION_SEC, "separate stale timer #1 from vol-meera timer #2 on Batch B");
 
   const claimBSecond = await requestJson(
     "POST",
     `/batches/${encodeURIComponent(batchBId)}/claim`,
-    { volunteerId: "vol-second", items: [{ itemId: "item_1", qty: 6 }] }
+    { items: [{ itemId: "item_1", qty: 6 }] },
+    { token: tokens["vol-meera"] }
   );
   const secondClaimId = claimBSecond.body?.claim?.claimId;
   runner.record(
-    "4. Batch B re-claimed (6x Biryani) by vol-second (starts timer #2)",
-    claimBSecond.status === 200 &&
-      typeof secondClaimId === "string" &&
-      claimBSecond.body?.batch?.traysAvailable === 4,
+    "4. Batch B re-claimed (6x Biryani) by vol-meera (starts timer #2)",
+    claimBSecond.status === 200 && typeof secondClaimId === "string" && claimBSecond.body?.batch?.traysAvailable === 4,
     `HTTP ${claimBSecond.status}, claimId=${secondClaimId}, avail=${claimBSecond.body?.batch?.traysAvailable}`
   );
 
   return { batchBId, batchBPin, secondClaimId, createdAtLocal };
 }
 
-async function verifyNoShowAndStaleTimerOutcomes(runner, stateA, stateB) {
-  await waitWithProgress(
-    NOSHOW_CHECK_WAIT_SEC,
-    "let Batch A partial no-show timer AND Batch B stale timer #1 fire"
-  );
+async function verifyNoShowAndStaleTimerOutcomes(runner, tokens, stateA, stateB) {
+  await waitWithProgress(NOSHOW_CHECK_WAIT_SEC, "let Batch A partial no-show timer AND Batch B stale timer #1 fire");
 
-  const midMap = await fetchBatchMap();
+  const midMap = await fetchBatchMap(tokens["vol-priya"]);
 
   const midB = midMap.get(stateB.batchBId);
   const secondClaimMid = midB?.claims?.[stateB.secondClaimId];
   runner.record(
-    "5. Batch B vol-second claim stays CLAIMED after stale timer #1 fired",
+    "5. Batch B vol-meera claim stays CLAIMED after stale timer #1 fired",
     secondClaimMid?.status === "CLAIMED" && midB?.traysAvailable === 4,
     `claimStatus=${secondClaimMid?.status}, avail=${midB?.traysAvailable}`
   );
@@ -184,16 +170,12 @@ async function verifyNoShowAndStaleTimerOutcomes(runner, stateA, stateB) {
   const checkinBSecond = await requestJson(
     "POST",
     `/batches/${encodeURIComponent(stateB.batchBId)}/checkin`,
-    {
-      volunteerId: "vol-second",
-      claimId: stateB.secondClaimId,
-      pickupCode: stateB.batchBPin,
-    }
+    { claimId: stateB.secondClaimId, pickupCode: stateB.batchBPin },
+    { token: tokens["vol-meera"] }
   );
   runner.record(
-    "6. vol-second checks in Batch B with valid PIN before timer #2 fires",
-    checkinBSecond.status === 200 &&
-      checkinBSecond.body?.claim?.status === "CHECKED_IN",
+    "6. vol-meera checks in Batch B with valid PIN before timer #2 fires",
+    checkinBSecond.status === 200 && checkinBSecond.body?.claim?.status === "CHECKED_IN",
     `HTTP ${checkinBSecond.status}, status=${checkinBSecond.body?.claim?.status}`
   );
 
@@ -209,26 +191,18 @@ async function verifyNoShowAndStaleTimerOutcomes(runner, stateA, stateB) {
     midAHistory.includes("AUTO_RELEASED_NOSHOW");
 
   runner.record(
-    "7. Batch A partial no-show released ONLY vol-noshow (4+1), kept vol-hero CHECKED_IN",
+    "7. Batch A partial no-show released ONLY vol-rohan (4+1), kept vol-priya CHECKED_IN",
     partialAutoReleaseOk,
     `status=${midA?.status}, avail=${midA?.traysAvailable} (${midA?.items?.item_1?.traysAvailable}P+${midA?.items?.item_2?.traysAvailable}D), hero=${midA?.claims?.[stateA.heroClaimId]?.status}, noShow=${midA?.claims?.[stateA.noShowClaimId]?.status}`
   );
 }
 
-async function verifyPartialExpiryAndPostExpiryDelivery(runner, stateA, stateB) {
-  const targetTime =
-    Math.max(stateA.createdAtLocal, stateB.createdAtLocal) +
-    DEMO_EXPIRY_WAIT_BUFFER_MS;
-  const remainingSeconds = Math.max(
-    1,
-    Math.ceil((targetTime - Date.now()) / 1000)
-  );
-  await waitWithProgress(
-    remainingSeconds,
-    "90s demo food safety expiry window for Batch A and Batch B"
-  );
+async function verifyPartialExpiryAndPostExpiryDelivery(runner, tokens, stateA, stateB) {
+  const targetTime = Math.max(stateA.createdAtLocal, stateB.createdAtLocal) + DEMO_EXPIRY_WAIT_BUFFER_MS;
+  const remainingSeconds = Math.max(1, Math.ceil((targetTime - Date.now()) / 1000));
+  await waitWithProgress(remainingSeconds, "90s demo food safety expiry window for Batch A and Batch B");
 
-  const finalMap = await fetchBatchMap();
+  const finalMap = await fetchBatchMap(tokens["vol-priya"]);
   const finalA = finalMap.get(stateA.batchAId);
   const finalB = finalMap.get(stateB.batchBId);
   const finalAHistory = (finalA?.history || []).map((entry) => entry.event);
@@ -243,7 +217,7 @@ async function verifyPartialExpiryAndPostExpiryDelivery(runner, stateA, stateB) 
     finalAHistory.includes("EXPIRED");
 
   runner.record(
-    "8. Batch A partial expiry: unclaimed 4+1 expired, vol-hero CHECKED_IN protected",
+    "8. Batch A partial expiry: unclaimed 4+1 expired, vol-priya CHECKED_IN protected",
     partialExpiryOk,
     `expired=${finalA?.expired}, avail=${finalA?.traysAvailable}, status=${finalA?.status}, hero=${finalA?.claims?.[stateA.heroClaimId]?.status}`
   );
@@ -251,7 +225,8 @@ async function verifyPartialExpiryAndPostExpiryDelivery(runner, stateA, stateB) 
   const claimExpiredA = await requestJson(
     "POST",
     `/batches/${encodeURIComponent(stateA.batchAId)}/claim`,
-    { volunteerId: "vol-late", items: [{ itemId: "item_1", qty: 1 }] }
+    { items: [{ itemId: "item_1", qty: 1 }] },
+    { token: tokens["vol-rohan"] }
   );
   runner.record(
     "9. /claim on expired Batch A rejected (409)",
@@ -262,10 +237,11 @@ async function verifyPartialExpiryAndPostExpiryDelivery(runner, stateA, stateB) 
   const deliverHeroAfterExpiry = await requestJson(
     "POST",
     `/batches/${encodeURIComponent(stateA.batchAId)}/deliver`,
-    { volunteerId: "vol-hero", claimId: stateA.heroClaimId }
+    { claimId: stateA.heroClaimId },
+    { token: tokens["vol-priya"] }
   );
   runner.record(
-    "10. vol-hero delivers CHECKED_IN claim AFTER batch expiry -> PARTIALLY_DELIVERED (200)",
+    "10. vol-priya delivers CHECKED_IN claim AFTER batch expiry -> PARTIALLY_DELIVERED (200)",
     deliverHeroAfterExpiry.status === 200 &&
       deliverHeroAfterExpiry.body?.claim?.status === "DELIVERED" &&
       deliverHeroAfterExpiry.body?.batch?.status === "PARTIALLY_DELIVERED" &&
@@ -274,23 +250,23 @@ async function verifyPartialExpiryAndPostExpiryDelivery(runner, stateA, stateB) 
   );
 
   runner.record(
-    "11. Batch B unclaimed 4 Biryani expired while vol-second stayed CHECKED_IN",
-    finalB?.expired === true &&
-      finalB?.traysAvailable === 0 &&
-      finalB?.claims?.[stateB.secondClaimId]?.status === "CHECKED_IN",
+    "11. Batch B unclaimed 4 Biryani expired while vol-meera stayed CHECKED_IN",
+    finalB?.expired === true && finalB?.traysAvailable === 0 && finalB?.claims?.[stateB.secondClaimId]?.status === "CHECKED_IN",
     `expired=${finalB?.expired}, avail=${finalB?.traysAvailable}, volSecond=${finalB?.claims?.[stateB.secondClaimId]?.status}`
   );
 }
 
 async function main() {
   console.log(`Target API: ${API_BASE_URL}`);
+  console.log("Authenticating Cognito demo accounts...");
+  const tokens = await getDemoTokens();
   console.log("------------------------------------------------------------");
 
   const runner = createTestRunner();
-  const stateA = await setupPartialSplitBatchA(runner);
-  const stateB = await setupStaleTimerBatchB(runner);
-  await verifyNoShowAndStaleTimerOutcomes(runner, stateA, stateB);
-  await verifyPartialExpiryAndPostExpiryDelivery(runner, stateA, stateB);
+  const stateA = await setupPartialSplitBatchA(runner, tokens);
+  const stateB = await setupStaleTimerBatchB(runner, tokens);
+  await verifyNoShowAndStaleTimerOutcomes(runner, tokens, stateA, stateB);
+  await verifyPartialExpiryAndPostExpiryDelivery(runner, tokens, stateA, stateB);
   runner.summarize();
 }
 

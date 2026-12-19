@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchBatches } from "../api.js";
+import { loadSession } from "../auth.js";
 import BeforeAfterHero from "./BeforeAfterHero.jsx";
 import LandingFooter from "./LandingFooter.jsx";
 import SpatialDispatchShowcase from "./SpatialDispatchShowcase.jsx";
@@ -94,7 +95,7 @@ function RollingNumber({ value, prefix = "" }) {
   );
 }
 
-function LiveSnapshotSection({ impact, latestBatch, statsLoading, statsError }) {
+function LiveSnapshotSection({ impact, latestBatch, statsLoading, statsError, statsAuthRequired }) {
   const sectionRef = useRef(null), gridRef = useRef(null);
   const inView = useInViewOnce(sectionRef, 0.18), spotlight = useSpotlight(gridRef, { enableTilt: true });
   const syncScroll = useCallback(() => {
@@ -105,26 +106,26 @@ function LiveSnapshotSection({ impact, latestBatch, statsLoading, statsError }) 
   const setFullUnfold = useCallback(() => sectionRef.current?.style.setProperty("--scroll-p", "1"), []);
   useScrollRaf(syncScroll, setFullUnfold);
 
-  const shouldRoll = inView && !statsLoading && !statsError, decided = impact.traysRescued + impact.traysExpired, rescuePct = decided > 0 ? Math.round((impact.traysRescued / decided) * 100) : 0;
+  const shouldRoll = inView && !statsLoading && !statsError && !statsAuthRequired, decided = impact.traysRescued + impact.traysExpired, rescuePct = decided > 0 ? Math.round((impact.traysRescued / decided) * 100) : 0;
   const tiles = [
     ["Food Rescued & Delivered", "ivory", impact.traysRescued, "", " trays", "Verified delivered batches", ""],
     ["Est. Meals Given", "mint", impact.estimatedMealsGiven, "~", "", `Calculated at ${AVG_MEALS_PER_TRAY} meals / tray`, ""],
     ["Available Right Now", "terracotta", impact.traysOpen, "", " trays", "Ready for atomic pickup", shouldRoll && impact.traysOpen > 0 ? " landing-metric--terracotta-live" : ""],
-    ["Food Expired (Unrescued)", "coral", impact.traysExpired, "", " trays", statsLoading ? "" : `~${impact.estimatedMealsLost.toLocaleString()} est. meals lost`, ""],
+    ["Food Expired (Unrescued)", "coral", impact.traysExpired, "", " trays", statsLoading || statsAuthRequired ? "" : `~${impact.estimatedMealsLost.toLocaleString()} est. meals lost`, ""],
   ];
 
   return (
     <section id="live-snapshot" ref={sectionRef} className={`landing-pulse landing-pulse--console${inView ? " landing-pulse--inview" : ""}`} aria-label="Live platform activity">
       <div className="landing-pulse__shimmer" aria-hidden="true" />
       <div className="landing-pulse__head">
-        <span className="landing-pulse__title">{statsLoading ? "Fetching live rescue & expiry totals from DynamoDB..." : statsError ? "Live database stats temporarily unavailable" : `Live Platform Snapshot · ${impact.totalBatches} recent batches tracked · est. ${AVG_MEALS_PER_TRAY} meals/tray avg`}</span>
+        <span className="landing-pulse__title">{statsLoading ? "Fetching live rescue & expiry totals from DynamoDB..." : statsAuthRequired ? "Sign in or launch Demo to load live DynamoDB rescue & expiry totals" : statsError ? "Live database stats temporarily unavailable" : `Live Platform Snapshot · ${impact.totalBatches} recent batches tracked · est. ${AVG_MEALS_PER_TRAY} meals/tray avg`}</span>
         {shouldRoll && decided > 0 && <span className="landing-pulse__ratio mono">{rescuePct}% rescued rate</span>}
       </div>
       <div ref={gridRef} className="landing-pulse__grid" onPointerMove={spotlight.onPointerMove} onPointerLeave={spotlight.onPointerLeave}>
         {tiles.map(([label, color, val, pre, suf, sub, extra], idx) => (
           <div key={label} className={`landing-metric landing-metric--glass${extra}`} style={{ "--tile-idx": idx }}>
             <span className="landing-metric__label">{label}</span>
-            <span className={`landing-metric__val landing-metric__val--${color} mono`}><OdometerValue value={val} prefix={pre} suffix={suf} active={shouldRoll} loading={statsLoading} /></span>
+            <span className={`landing-metric__val landing-metric__val--${color} mono`}><OdometerValue value={val} prefix={pre} suffix={suf} active={shouldRoll} loading={statsLoading || statsAuthRequired} /></span>
             <span className="landing-metric__sub mono">{sub}</span>
           </div>
         ))}
@@ -456,7 +457,15 @@ function SingleNightSection({ onEnterApp }) {
 }
 
 let landingSnapshotPromise = null;
-const fetchLandingSnapshotOnce = () => (landingSnapshotPromise ??= fetchBatches({ includeHostFields: false, limit: 100 }));
+const fetchLandingSnapshotOnce = () => {
+  if (!landingSnapshotPromise) {
+    landingSnapshotPromise = fetchBatches({ includeHostFields: false, limit: 100 }).then((res) => {
+      if (!res.ok) landingSnapshotPromise = null;
+      return res;
+    });
+  }
+  return landingSnapshotPromise;
+};
 
 function HeroPreviewCard({ liveBatch, nowMs, onEnterApp }) {
   const [sampleExpiresAt] = useState(() => Date.now() + 90 * 60 * 1000), [previewOpen, setPreviewOpen] = useState(false), [previewQty, setPreviewQty] = useState(4);
@@ -489,30 +498,35 @@ function HeroPreviewCard({ liveBatch, nowMs, onEnterApp }) {
   );
 }
 
-export default function LandingPage({ demoToolsEnabled, onEnterApp }) {
-  const [batches, setBatches] = useState([]), [statsLoading, setStatsLoading] = useState(true), [statsError, setStatsError] = useState(false);
+export default function LandingPage({ showDemoEntry = false, demoToolsEnabled = false, demoLoading = false, onOpenAuth, onEnterDemo, onEnterApp }) {
+  const [hasSession] = useState(() => Boolean(loadSession()));
+  const [batches, setBatches] = useState([]), [statsLoading, setStatsLoading] = useState(hasSession), [statsError, setStatsError] = useState(false), [statsAuthRequired, setStatsAuthRequired] = useState(!hasSession);
   const [clockOffsetMs, setClockOffsetMs] = useState(0), [localNowMs, setLocalNowMs] = useState(() => Date.now());
   const [roleTab, setRoleTab] = useState("host"), [eventType, setEventType] = useState("wedding"), [guests, setGuests] = useState(300);
   const [faqPersona, setFaqPersona] = useState("host"), [openFaqIdx, setOpenFaqIdx] = useState(0);
 
   useEffect(() => {
+    if (!hasSession) return undefined;
     let active = true;
     fetchLandingSnapshotOnce().then((res) => {
       if (!active) return;
       setStatsLoading(false);
-      if (res.ok && Array.isArray(res.data?.batches)) { setBatches(res.data.batches); setClockOffsetMs(computeClockOffset(res.data.serverTime)); setStatsError(false); } else setStatsError(true);
+      if (res.ok && Array.isArray(res.data?.batches)) { setBatches(res.data.batches); setClockOffsetMs(computeClockOffset(res.data.serverTime)); setStatsError(false); setStatsAuthRequired(false); }
+      else if (res.status === 401) setStatsAuthRequired(true);
+      else setStatsError(true);
     });
     return () => { active = false; };
-  }, []);
+  }, [hasSession]);
   useEffect(() => { const id = window.setInterval(() => setLocalNowMs(Date.now()), MS_PER_SECOND); return () => window.clearInterval(id); }, []);
 
   const impact = useMemo(() => computeLandingImpact(batches), [batches]), estimate = useMemo(() => estimateEventWaste({ eventType, guests }), [eventType, guests]);
+  const showDemo = Boolean(showDemoEntry || demoToolsEnabled);
 
   return (
     <div className="app-shell">
-      <BeforeAfterHero demoToolsEnabled={demoToolsEnabled} onEnterApp={onEnterApp} />
+      <BeforeAfterHero showDemoEntry={showDemo} demoLoading={demoLoading} onOpenAuth={onOpenAuth} onEnterDemo={onEnterDemo} onEnterApp={onEnterApp} />
       <main className="landing-main">
-        <LiveSnapshotSection impact={impact} latestBatch={impact.recentBatches[0] || null} statsLoading={statsLoading} statsError={statsError} />
+        <LiveSnapshotSection impact={impact} latestBatch={impact.recentBatches[0] || null} statsLoading={statsLoading} statsError={statsError} statsAuthRequired={statsAuthRequired} />
         <HowItWorksSection roleTab={roleTab} onSelectRole={setRoleTab} />
         <EventEstimatorSection eventType={eventType} onSelectEventType={setEventType} guests={guests} onChangeGuests={setGuests} estimate={estimate} onEnterApp={onEnterApp} />
         <SafetyOrbitSection />
