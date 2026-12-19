@@ -3,10 +3,13 @@ import assert from "node:assert/strict";
 import {
   BATCH_STATUS,
   buildMapsDirectionsUrl,
+  clamp,
+  clamp01,
   computeClockOffset,
   computeDispatchStats,
   computeLandingImpact,
   computeRemainingRatio,
+  easeInOutCubic,
   estimateEventWaste,
   filterAndSortBatches,
   formatClaimDishes,
@@ -22,9 +25,11 @@ import {
   isExpiringCandidate,
   isPickableBatch,
   pluralizeTrays,
+  prefersReducedMotion,
   resolveAppRoute,
   roundCoord,
   shortArnId,
+  smoothstep,
   validateHostItemRows,
 } from "../src/utils/core.js";
 
@@ -218,5 +223,20 @@ describe("frontend batch, stats, sorting, urgency, and host form utilities", () 
     assert.equal(est.surplusTrays, 3);
     assert.equal(est.co2Kg, 39);
     assert.equal(estimateEventWaste({ eventType: "corporate", guests: 100 }).surplusMeals, 12);
+  });
+
+  it("evaluates shared math curves and Node-safe prefersReducedMotion", () => {
+    assert.equal(clamp(-5, 0, 10), 0);
+    assert.equal(clamp(15, 0, 10), 10);
+    assert.equal(clamp(4, 0, 10), 4);
+    assert.equal(clamp01(-0.2), 0);
+    assert.equal(clamp01(1.4), 1);
+    assert.equal(smoothstep(0), 0);
+    assert.equal(smoothstep(0.5), 0.5);
+    assert.equal(smoothstep(1), 1);
+    assert.equal(easeInOutCubic(0), 0);
+    assert.equal(easeInOutCubic(0.5), 0.5);
+    assert.equal(easeInOutCubic(1), 1);
+    assert.equal(prefersReducedMotion(), false);
   });
 });
