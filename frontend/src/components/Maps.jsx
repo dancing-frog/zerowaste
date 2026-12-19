@@ -127,7 +127,7 @@ export function DispatchMap({
       userMarkerRef.current = L.marker([userLocation.lat, userLocation.lng], {
         icon: L.divIcon({
           className: "zw-user-wrapper",
-          html: '<div class="zw-user-dot"><span class="zw-user-dot__pulse"></span><span class="zw-user-dot__core"></span></div>',
+          html: '<div class="zw-user-dot"><span class="zw-user-dot__core"></span></div>',
           iconSize: [18, 18],
           iconAnchor: [9, 9],
         }),

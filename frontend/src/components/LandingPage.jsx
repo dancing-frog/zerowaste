@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fetchBatches } from "../api.js";
 import BeforeAfterHero from "./BeforeAfterHero.jsx";
+import LandingFooter from "./LandingFooter.jsx";
+import SpatialDispatchShowcase from "./SpatialDispatchShowcase.jsx";
 import {
   AVG_MEALS_PER_TRAY,
   computeClockOffset,
@@ -99,23 +101,136 @@ const ROLE_STEPS = {
 };
 
 const EVENT_TYPES = [
-  ["wedding", "Wedding (~15% surplus)"],
-  ["corporate", "Corporate Offsite (~12%)"],
-  ["private", "Birthday / Private (~10%)"],
+  { id: "wedding", label: "Wedding (~15% surplus)", ctaLabel: "wedding" },
+  { id: "corporate", label: "Corporate Offsite (~12%)", ctaLabel: "corporate offsite" },
+  { id: "private", label: "Birthday / Private (~10%)", ctaLabel: "private event" },
 ];
+
+const ESTIMATOR_MIN_GUESTS = 50;
+const ESTIMATOR_MAX_GUESTS = 1000;
+const ESTIMATOR_STEP = 25;
+const ESTIMATOR_TICKS = [
+  { value: 50, label: "50" },
+  { value: 250, label: "250" },
+  { value: 500, label: "500" },
+  { value: 750, label: "750" },
+  { value: 1000, label: "1,000+" },
+];
+const MAX_VISIBLE_TRAYS = 12;
+const ROLL_DIGITS = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
 const SAFETY_PILLARS = [
-  ["Auto-Expiring Safety Windows", "AWS Step Functions automatically expires unclaimed trays when the host's safety timer closes, while protecting pickups already checked in so volunteers can complete delivery."],
-  ["Host-Only 4-Digit Pickup PIN", "Every batch generates a random 4-digit PIN visible only in the Host Portal and verified atomically in DynamoDB at check-in—never exposed on the public feed."],
-  ["No-Show Auto-Release & Audit Trail", "If a volunteer does not check in within 15 minutes, Step Functions automatically refunds their trays to the open pool, sends a re-alert email, and logs every state change."],
+  {
+    id: "timer",
+    tag: "01 · TIMER",
+    pillLabel: "01 Auto-Expiring",
+    title: "Auto-Expiring Safety Windows",
+    desc: "AWS Step Functions automatically expires unclaimed trays when the host's safety timer closes, while protecting pickups already checked in so volunteers can complete delivery.",
+    status: "Status: TTL Enforced",
+    baseAngle: 0,
+    scrollStop: 0.04,
+  },
+  {
+    id: "pin",
+    tag: "02 · GATE PIN",
+    pillLabel: "02 4-Digit PIN",
+    title: "Host-Only 4-Digit Pickup PIN",
+    desc: "Every batch generates a random 4-digit PIN visible only in the Host Portal and verified atomically in DynamoDB at check-in—never exposed on the public feed.",
+    status: "Status: Host-Only Secret",
+    baseAngle: 120,
+    scrollStop: 0.5,
+  },
+  {
+    id: "release",
+    tag: "03 · AUTO-RELEASE",
+    pillLabel: "03 Auto-Release",
+    title: "No-Show Auto-Release & Audit Trail",
+    desc: "If a volunteer does not check in within 15 minutes, Step Functions automatically refunds their trays to the open pool, sends a re-alert email, and logs every state change.",
+    status: "Status: 15-Min Auto-Refund",
+    baseAngle: -120,
+    scrollStop: 0.96,
+  },
 ];
 
-const EXAMPLE_TIMELINE = [
-  ["10:45 PM", "Buffet closes", "Kitchen staff pack remaining untouched trays from the evening service."],
-  ["10:50 PM", "Host posts batch + GPS pin", "Lists 12x Shahi Paneer & 4x Dal Makhani with a 90-minute safety window; SNS pickup alert emails go out."],
-  ["10:56 PM", "Volunteers split pickup atomically", "Volunteer A claims 8 Paneer + 3 Dal; Volunteer B claims the remaining 4 Paneer + 1 Dal with zero conflict."],
-  ["11:25 PM", "PIN handoff & delivery", "Both volunteers enter the 4-digit Venue PIN at the gate, pick up hot trays, and mark delivery complete."],
+function smoothstep(t) {
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * (3 - 2 * c);
+}
+
+// Piecewise dwell curve: gentle pauses at Card 1 (0.0), Card 2 (0.5), Card 3 (1.0)
+function mapOrbitProgress(raw) {
+  if (raw <= 0.12) return 0;
+  if (raw < 0.44) return 0.5 * smoothstep((raw - 0.12) / 0.32);
+  if (raw <= 0.56) return 0.5;
+  if (raw < 0.88) return 0.5 + 0.5 * smoothstep((raw - 0.56) / 0.32);
+  return 1;
+}
+
+const NIGHT_STEPS = [
+  {
+    id: "close",
+    time: "10:45 PM",
+    mins: 45,
+    elapsed: "+00 min",
+    stepLabel: "STEP 01 / 04",
+    title: "Buffet closes",
+    desc: "Kitchen staff pack remaining untouched trays from the evening service.",
+    baseAngle: 0,
+    scrollStop: 0.03,
+  },
+  {
+    id: "post",
+    time: "10:50 PM",
+    mins: 50,
+    elapsed: "+05 min",
+    stepLabel: "STEP 02 / 04",
+    title: "Host posts batch + GPS pin",
+    desc: "Lists 12× Shahi Paneer & 4× Dal Makhani with a 90-minute safety window; SNS pickup alert emails go out.",
+    baseAngle: 90,
+    scrollStop: 0.34,
+  },
+  {
+    id: "split",
+    time: "10:56 PM",
+    mins: 56,
+    elapsed: "+11 min",
+    stepLabel: "STEP 03 / 04",
+    title: "Volunteers split pickup atomically",
+    desc: "Volunteer A claims 8 Paneer + 3 Dal; Volunteer B claims the remaining 4 Paneer + 1 Dal with zero conflict.",
+    baseAngle: 180,
+    scrollStop: 0.66,
+  },
+  {
+    id: "deliver",
+    time: "11:25 PM",
+    mins: 85,
+    elapsed: "+40 min",
+    stepLabel: "STEP 04 / 04",
+    title: "PIN handoff & delivery",
+    desc: "Both volunteers enter the 4-digit Venue PIN at the gate, pick up hot trays, and mark delivery complete.",
+    baseAngle: 270,
+    scrollStop: 0.97,
+  },
 ];
+
+// 4-stop piecewise dwell curve for Section 6 (stops at 0, 1/3, 2/3, 1)
+function mapNightProgress(raw) {
+  if (raw <= 0.08) return 0;
+  if (raw < 0.3) return (1 / 3) * smoothstep((raw - 0.08) / 0.22);
+  if (raw <= 0.38) return 1 / 3;
+  if (raw < 0.62) return 1 / 3 + (1 / 3) * smoothstep((raw - 0.38) / 0.24);
+  if (raw <= 0.7) return 2 / 3;
+  if (raw < 0.92) return 2 / 3 + (1 / 3) * smoothstep((raw - 0.7) / 0.22);
+  return 1;
+}
+
+// Piecewise linear minute interpolation: 10:45 (45) -> 10:50 (50) -> 10:56 (56) -> 11:25 (85)
+function progressToNightMinutes(p) {
+  const c = Math.max(0, Math.min(1, p));
+  if (c <= 1 / 3) return 45 + (c / (1 / 3)) * 5;
+  if (c <= 2 / 3) return 50 + ((c - 1 / 3) / (1 / 3)) * 6;
+  return 56 + ((c - 2 / 3) / (1 / 3)) * 29;
+}
 
 const FAQS = {
   host: [
@@ -332,6 +447,7 @@ function LiveSnapshotSection({ impact, latestBatch, statsLoading, statsError }) 
 
   return (
     <section
+      id="live-snapshot"
       ref={sectionRef}
       className={`landing-pulse landing-pulse--console${inView ? " landing-pulse--inview" : ""}`}
       aria-label="Live platform activity"
@@ -339,7 +455,6 @@ function LiveSnapshotSection({ impact, latestBatch, statsLoading, statsError }) 
       <div className="landing-pulse__shimmer" aria-hidden="true" />
 
       <div className="landing-pulse__head">
-        <span className="landing-pulse__dot" aria-hidden="true" />
         <span className="landing-pulse__title">
           {statsLoading
             ? "Fetching live rescue & expiry totals from DynamoDB..."
@@ -379,10 +494,7 @@ function LiveSnapshotSection({ impact, latestBatch, statsLoading, statsError }) 
           className={`landing-metric landing-metric--glass${hasActiveOpen ? " landing-metric--terracotta-live" : ""}`}
           style={{ "--tile-idx": 2 }}
         >
-          <span className="landing-metric__label landing-metric__label--row">
-            <span>Available Right Now</span>
-            {hasActiveOpen && <span className="landing-metric__live-dot" aria-hidden="true" />}
-          </span>
+          <span className="landing-metric__label">Available Right Now</span>
           <span className="landing-metric__val landing-metric__val--terracotta mono">
             <OdometerValue value={impact.traysOpen} suffix=" trays" active={shouldRoll} loading={statsLoading} />
           </span>
@@ -627,7 +739,7 @@ function HowItWorksSection({ roleTab, onSelectRole }) {
   const steps = ROLE_STEPS[roleTab];
 
   return (
-    <section ref={stageRef} className="landing-section accordion-stage" aria-label="How it works">
+    <section id="how-it-works" ref={stageRef} className="landing-section accordion-stage" aria-label="How it works">
       <div className="accordion-stage__sticky">
         <div className="landing-section__head">
           <div>
@@ -752,6 +864,1109 @@ function HowItWorksSection({ roleTab, onSelectRole }) {
                 {s.num} · {s.shortTitle}
               </button>
             ))}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function RollingNumber({ value, prefix = "" }) {
+  const safeVal = Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
+  const formatted = `${prefix}${safeVal.toLocaleString()}`;
+  const chars = Array.from(formatted);
+
+  return (
+    <span className="roll-num" aria-label={formatted}>
+      {chars.map((ch, idx) => {
+        const rightKey = chars.length - idx;
+        if (ch < "0" || ch > "9") {
+          return (
+            <span key={`s-${rightKey}-${ch}`} className="roll-static" aria-hidden="true">
+              {ch}
+            </span>
+          );
+        }
+        return (
+          <span key={`d-${rightKey}`} className="roll-digit" aria-hidden="true">
+            <span className="roll-strip" style={{ "--digit": Number(ch) }}>
+              {ROLL_DIGITS.map((d) => (
+                <span key={d} className="roll-cell">
+                  {d}
+                </span>
+              ))}
+            </span>
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+function CateringTrayIcon() {
+  return (
+    <svg className="calc-tray-icon" width="22" height="16" viewBox="0 0 22 16" fill="none" aria-hidden="true">
+      <path d="M7.5 3.2c0-.9.6-1.4.6-2.2M11 3.2c0-.9.6-1.4.6-2.2M14.5 3.2c0-.9.6-1.4.6-2.2" stroke="#D96B43" strokeWidth="1.3" strokeLinecap="round" />
+      <rect x="2" y="5.2" width="18" height="2.4" rx="1.2" fill="#163A2B" />
+      <path d="M3.4 7.6h15.2l-1.3 5.2a1.6 1.6 0 0 1-1.55 1.2H6.25a1.6 1.6 0 0 1-1.55-1.2L3.4 7.6Z" fill="rgba(22, 58, 43, 0.14)" stroke="#163A2B" strokeWidth="1.4" strokeLinejoin="round" />
+      <line x1="7" y1="10.6" x2="15" y2="10.6" stroke="#D96B43" strokeWidth="1.2" strokeLinecap="round" opacity="0.85" />
+    </svg>
+  );
+}
+
+function EventEstimatorSection({ eventType, onSelectEventType, guests, onChangeGuests, estimate, onEnterApp }) {
+  const radioGroupRef = useRef(null);
+  const radioRefs = useRef({});
+  const radioPillRef = useRef(null);
+  const [radioPillReady, setRadioPillReady] = useState(false);
+
+  const sliderWrapRef = useRef(null);
+  const floatingPillRef = useRef(null);
+  const draggingRef = useRef(false);
+  const lastClientXRef = useRef(0);
+  const lastGuestsRef = useRef(guests);
+  const tiltResetTimerRef = useRef(0);
+
+  const outputsRef = useRef(null);
+
+  const syncRadioPill = useCallback(() => {
+    const group = radioGroupRef.current;
+    const pill = radioPillRef.current;
+    const activeBtn = radioRefs.current[eventType];
+    if (!group || !pill || !activeBtn) return;
+
+    const firstBtn = radioRefs.current[EVENT_TYPES[0].id];
+    const lastBtn = radioRefs.current[EVENT_TYPES[EVENT_TYPES.length - 1].id];
+    const wrapped = Boolean(firstBtn && lastBtn && Math.abs(lastBtn.offsetTop - firstBtn.offsetTop) > 4);
+    if (wrapped) {
+      group.setAttribute("data-wrapped", "true");
+      return;
+    }
+    group.removeAttribute("data-wrapped");
+    pill.style.width = `${activeBtn.offsetWidth}px`;
+    pill.style.transform = `translate3d(${activeBtn.offsetLeft}px, 0, 0)`;
+  }, [eventType]);
+
+  useLayoutEffect(() => {
+    syncRadioPill();
+  }, [syncRadioPill]);
+
+  useEffect(() => {
+    const frameId = requestAnimationFrame(() => setRadioPillReady(true));
+    const onResize = () => syncRadioPill();
+    window.addEventListener("resize", onResize);
+
+    let observer;
+    if (typeof ResizeObserver !== "undefined" && radioGroupRef.current) {
+      observer = new ResizeObserver(syncRadioPill);
+      observer.observe(radioGroupRef.current);
+    }
+
+    let alive = true;
+    document.fonts?.ready?.then(() => {
+      if (alive) syncRadioPill();
+    });
+
+    return () => {
+      alive = false;
+      cancelAnimationFrame(frameId);
+      window.removeEventListener("resize", onResize);
+      observer?.disconnect();
+    };
+  }, [syncRadioPill]);
+
+  useEffect(() => {
+    return () => {
+      if (tiltResetTimerRef.current) window.clearTimeout(tiltResetTimerRef.current);
+    };
+  }, []);
+
+  const applyThumbTilt = useCallback((deg) => {
+    if (prefersReducedMotion()) return;
+    const pill = floatingPillRef.current;
+    if (!pill) return;
+    const clamped = Math.max(-12, Math.min(12, deg));
+    pill.style.setProperty("--thumb-tilt", `${clamped.toFixed(2)}deg`);
+    if (tiltResetTimerRef.current) window.clearTimeout(tiltResetTimerRef.current);
+    if (clamped !== 0) {
+      tiltResetTimerRef.current = window.setTimeout(() => {
+        floatingPillRef.current?.style.setProperty("--thumb-tilt", "0deg");
+        tiltResetTimerRef.current = 0;
+      }, 90);
+    }
+  }, []);
+
+  const handleSliderPointerDown = useCallback((event) => {
+    draggingRef.current = true;
+    lastClientXRef.current = event.clientX;
+    sliderWrapRef.current?.setAttribute("data-dragging", "true");
+  }, []);
+
+  const handleSliderPointerMove = useCallback(
+    (event) => {
+      if (!draggingRef.current) return;
+      const dx = event.clientX - lastClientXRef.current;
+      lastClientXRef.current = event.clientX;
+      if (Math.abs(dx) > 0.4) {
+        applyThumbTilt(dx * 1.15);
+      }
+    },
+    [applyThumbTilt]
+  );
+
+  const endSliderDrag = useCallback(() => {
+    draggingRef.current = false;
+    sliderWrapRef.current?.removeAttribute("data-dragging");
+    if (tiltResetTimerRef.current) {
+      window.clearTimeout(tiltResetTimerRef.current);
+      tiltResetTimerRef.current = 0;
+    }
+    floatingPillRef.current?.style.setProperty("--thumb-tilt", "0deg");
+  }, []);
+
+  const handleSliderChange = useCallback(
+    (event) => {
+      const next = Number(event.target.value);
+      if (!draggingRef.current && next !== lastGuestsRef.current) {
+        applyThumbTilt(next > lastGuestsRef.current ? 6 : -6);
+      }
+      lastGuestsRef.current = next;
+      onChangeGuests(next);
+    },
+    [applyThumbTilt, onChangeGuests]
+  );
+
+  const handleRadioKeyDown = useCallback(
+    (event) => {
+      const idx = EVENT_TYPES.findIndex((t) => t.id === eventType);
+      let nextIdx = -1;
+      if (event.key === "ArrowRight" || event.key === "ArrowDown") nextIdx = (idx + 1) % EVENT_TYPES.length;
+      else if (event.key === "ArrowLeft" || event.key === "ArrowUp") nextIdx = (idx - 1 + EVENT_TYPES.length) % EVENT_TYPES.length;
+      else if (event.key === "Home") nextIdx = 0;
+      else if (event.key === "End") nextIdx = EVENT_TYPES.length - 1;
+      if (nextIdx === -1) return;
+
+      event.preventDefault();
+      const nextId = EVENT_TYPES[nextIdx].id;
+      onSelectEventType(nextId);
+      radioRefs.current[nextId]?.focus();
+    },
+    [eventType, onSelectEventType]
+  );
+
+  const handleOutputsPointerMove = useCallback((event) => {
+    if (event.pointerType === "touch" || prefersReducedMotion()) return;
+    const container = outputsRef.current;
+    if (!container) return;
+    const { clientX, clientY } = event;
+    for (const card of container.children) {
+      const rect = card.getBoundingClientRect();
+      card.style.setProperty("--mouse-x", `${clientX - rect.left}px`);
+      card.style.setProperty("--mouse-y", `${clientY - rect.top}px`);
+      card.style.setProperty("--glow-opacity", "1");
+    }
+  }, []);
+
+  const handleOutputsPointerLeave = useCallback(() => {
+    const container = outputsRef.current;
+    if (!container) return;
+    for (const card of container.children) {
+      card.style.setProperty("--glow-opacity", "0");
+    }
+  }, []);
+
+  const pct = ((guests - ESTIMATOR_MIN_GUESTS) / (ESTIMATOR_MAX_GUESTS - ESTIMATOR_MIN_GUESTS)) * 100;
+  const activeEvent = EVENT_TYPES.find((t) => t.id === eventType) || EVENT_TYPES[0];
+  const guestsLabel = guests >= ESTIMATOR_MAX_GUESTS ? "1,000+" : guests.toLocaleString();
+  const visibleTrayCount = Math.min(estimate.surplusTrays, MAX_VISIBLE_TRAYS);
+  const overflowTrays = Math.max(0, estimate.surplusTrays - MAX_VISIBLE_TRAYS);
+  const volunteersNeeded = Math.max(1, Math.ceil(estimate.surplusTrays / 4));
+  const volunteersLabel = volunteersNeeded === 1 ? "1 volunteer" : `~${volunteersNeeded} volunteers`;
+  const carKm = Math.round(estimate.co2Kg / 0.21);
+
+  return (
+    <section id="surplus-estimator" className="landing-section" aria-label="Event waste estimator">
+      <div className="landing-calc">
+        <div className="landing-calc__top">
+          <div className="landing-calc__controls">
+            <h2 className="landing-section__title">Event Surplus Estimator</h2>
+            <p className="landing-section__sub">
+              Estimate typical post-event surplus from guest count (illustrative catering averages).
+            </p>
+
+            <div
+              ref={radioGroupRef}
+              className={`event-radios${radioPillReady ? " event-radios--ready" : ""}`}
+              role="radiogroup"
+              aria-label="Event type"
+              onKeyDown={handleRadioKeyDown}
+            >
+              <span ref={radioPillRef} className="event-radios__pill" aria-hidden="true" />
+              {EVENT_TYPES.map((type) => {
+                const checked = eventType === type.id;
+                return (
+                  <button
+                    key={type.id}
+                    ref={(el) => { radioRefs.current[type.id] = el; }}
+                    type="button"
+                    role="radio"
+                    aria-checked={checked}
+                    tabIndex={checked ? 0 : -1}
+                    className={`event-radios__btn${checked ? " event-radios__btn--active" : ""}`}
+                    onClick={() => onSelectEventType(type.id)}
+                  >
+                    {type.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              ref={sliderWrapRef}
+              className="calc-slider"
+              style={{ "--pct": pct.toFixed(4) }}
+            >
+              <div className="calc-slider__head">
+                <label htmlFor="estimator-guest-slider" className="calc-slider__label">
+                  Guest count
+                </label>
+                <span className="calc-slider__range-hint mono">50 – 1,000+</span>
+              </div>
+
+              <div className="calc-slider__track-area">
+                <div ref={floatingPillRef} className="calc-slider__pill mono" aria-hidden="true">
+                  {guestsLabel} guests
+                </div>
+                <input
+                  id="estimator-guest-slider"
+                  type="range"
+                  className="calc-slider__input"
+                  min={ESTIMATOR_MIN_GUESTS}
+                  max={ESTIMATOR_MAX_GUESTS}
+                  step={ESTIMATOR_STEP}
+                  value={guests}
+                  aria-label="Guest count"
+                  aria-valuetext={`${guestsLabel} guests`}
+                  onChange={handleSliderChange}
+                  onPointerDown={handleSliderPointerDown}
+                  onPointerMove={handleSliderPointerMove}
+                  onPointerUp={endSliderDrag}
+                  onPointerCancel={endSliderDrag}
+                  onBlur={endSliderDrag}
+                />
+              </div>
+
+              <div className="calc-slider__ticks mono" aria-hidden="true">
+                {ESTIMATOR_TICKS.map((tick, idx) => {
+                  const tickPct = ((tick.value - ESTIMATOR_MIN_GUESTS) / (ESTIMATOR_MAX_GUESTS - ESTIMATOR_MIN_GUESTS)) * 100;
+                  const alignMod = idx === 0 ? " calc-slider__tick--start" : idx === ESTIMATOR_TICKS.length - 1 ? " calc-slider__tick--end" : "";
+                  return (
+                    <span
+                      key={tick.value}
+                      className={`calc-slider__tick${alignMod}`}
+                      style={{ "--tick-pct": tickPct.toFixed(4) }}
+                    >
+                      <span className="calc-slider__tick-mark" />
+                      <span>{tick.label}</span>
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="landing-calc__right">
+            <div
+              ref={outputsRef}
+              className="calc-outputs"
+              onPointerMove={handleOutputsPointerMove}
+              onPointerLeave={handleOutputsPointerLeave}
+            >
+              <div className="calc-out-card">
+                <span className="calc-out-card__label">Est. Surplus Trays</span>
+                <div className="calc-out-card__row">
+                  <span className="calc-out-card__num mono">
+                    <RollingNumber value={estimate.surplusTrays} />
+                  </span>
+                  <span className="calc-out-card__unit">{pluralizeTrays(estimate.surplusTrays)}</span>
+                </div>
+              </div>
+
+              <div className="calc-out-card">
+                <span className="calc-out-card__label">Est. Meals Rescuable</span>
+                <div className="calc-out-card__row">
+                  <span className="calc-out-card__num calc-out-card__num--emerald mono">
+                    <RollingNumber value={estimate.surplusMeals} prefix="~" />
+                  </span>
+                  <span className="calc-out-card__unit">meals</span>
+                </div>
+              </div>
+
+              <div className="calc-out-card">
+                <span className="calc-out-card__label">Est. CO₂e Avoided</span>
+                <div className="calc-out-card__row">
+                  <span className="calc-out-card__num calc-out-card__num--forest mono">
+                    <RollingNumber value={estimate.co2Kg} prefix="~" />
+                  </span>
+                  <span className="calc-out-card__unit">kg</span>
+                </div>
+              </div>
+            </div>
+
+            <div
+              className="calc-trays-stack"
+              aria-label={`Visual estimate: ${estimate.surplusTrays} catering ${pluralizeTrays(estimate.surplusTrays)}`}
+            >
+              <span className="calc-trays-stack__caption mono">Tray footprint</span>
+              <div className="calc-trays-stack__icons">
+                {Array.from({ length: visibleTrayCount }, (_, i) => (
+                  <span key={i} className="calc-tray-wrap">
+                    <CateringTrayIcon />
+                  </span>
+                ))}
+                {overflowTrays > 0 && (
+                  <span className="calc-trays-stack__more mono">+{overflowTrays} more trays</span>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="landing-calc__footer">
+          <div className="calc-translation">
+            <span className="calc-translation__item">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm13 10v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              <span>
+                Needs <strong className="mono">{volunteersLabel}</strong> to clear
+              </span>
+            </span>
+            <span className="calc-translation__sep" aria-hidden="true">·</span>
+            <span className="calc-translation__item">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M5 17h14M6 17l1.2-5.2A2 2 0 0 1 9.15 10h5.7a2 2 0 0 1 1.95 1.8L18 17M7.5 17a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm9 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              <span>
+                Equivalent to <strong className="mono">~{carKm.toLocaleString()} km</strong> of car emissions avoided
+              </span>
+            </span>
+          </div>
+
+          <button
+            type="button"
+            className="calc-cta-bridge"
+            onClick={() => onEnterApp("host")}
+          >
+            <span>
+              Hosting a ~{guestsLabel}-guest {activeEvent.ctaLabel}? Open Host Portal
+            </span>
+            <span className="calc-cta-bridge__arrow" aria-hidden="true">→</span>
+          </button>
+        </div>
+
+        <p className="landing-calc__note">
+          Estimates assume {Math.round(estimate.surplusRate * 100)}% catered surplus, {AVG_MEALS_PER_TRAY} meals/tray, 0.35 kg/meal, and 2.5 kg CO₂e/kg food waste.
+        </p>
+      </div>
+    </section>
+  );
+}
+
+function SafetyPillarIcon({ id }) {
+  if (id === "timer") {
+    return (
+      <svg width="28" height="28" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+        <circle cx="14" cy="15.5" r="8.5" stroke="#163A2B" strokeWidth="1.9" fill="rgba(22, 58, 43, 0.05)" />
+        <path d="M11 4.5h6M14 4.5V7M20.2 9.2l1.6-1.6" stroke="#163A2B" strokeWidth="1.9" strokeLinecap="round" />
+        <path d="M14 11.2v4.3l3 1.9" stroke="#D96B43" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="14" cy="15.5" r="1.4" fill="#D96B43" />
+      </svg>
+    );
+  }
+  if (id === "pin") {
+    return (
+      <svg width="28" height="28" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+        <path d="M14 3.5L22.5 7v6.6c0 5.1-3.5 9.6-8.5 11.2-5-1.6-8.5-6.1-8.5-11.2V7L14 3.5Z" stroke="#163A2B" strokeWidth="1.9" fill="rgba(22, 58, 43, 0.05)" strokeLinejoin="round" />
+        <circle cx="11.4" cy="12" r="1.35" fill="#163A2B" />
+        <circle cx="16.6" cy="12" r="1.35" fill="#163A2B" />
+        <circle cx="11.4" cy="16.4" r="1.35" fill="#D96B43" />
+        <circle cx="16.6" cy="16.4" r="1.35" fill="#D96B43" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="28" height="28" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+      <path d="M21.5 12.2A7.8 7.8 0 0 0 7.4 9.5M6.5 15.8a7.8 7.8 0 0 0 14.1 2.7" stroke="#163A2B" strokeWidth="1.9" strokeLinecap="round" />
+      <path d="M7.2 6.2v3.6h3.6M20.8 21.8v-3.6h-3.6" stroke="#163A2B" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M11.4 14.2l1.8 1.8 3.6-3.8" stroke="#D96B43" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function SafetyOrbitSection() {
+  const runwayRef = useRef(null);
+  const stageRef = useRef(null);
+  const trackRef = useRef(null);
+  const ringRef = useRef(null);
+  const card0Ref = useRef(null);
+  const card1Ref = useRef(null);
+  const card2Ref = useRef(null);
+
+  const nearViewportRef = useRef(true);
+  const targetProgressRef = useRef(0);
+  const currentProgressRef = useRef(0);
+  const activeIdxRef = useRef(0);
+  const rafIdRef = useRef(0);
+
+  const [activeIdx, setActiveIdx] = useState(0);
+
+  useEffect(() => {
+    const runway = runwayRef.current;
+    const stage = stageRef.current;
+    const cards = [card0Ref.current, card1Ref.current, card2Ref.current];
+    if (!runway || !stage || cards.some((c) => !c)) return undefined;
+
+    const isOrbitalDesktop = () => window.innerWidth >= 900 && !prefersReducedMotion();
+
+    const clearInlineStyles = () => {
+      for (const card of cards) {
+        card.style.removeProperty("transform");
+        card.style.removeProperty("opacity");
+        card.style.removeProperty("z-index");
+        card.removeAttribute("data-centered");
+      }
+      ringRef.current?.style.removeProperty("transform");
+    };
+
+    const renderOrbit = (progress) => {
+      if (!isOrbitalDesktop()) {
+        clearInlineStyles();
+        return;
+      }
+
+      const stageWidth = stage.clientWidth || 1100;
+      const radiusX = Math.max(290, Math.min(440, stageWidth * 0.34));
+      const thetaDeg = progress * 240;
+
+      if (ringRef.current) {
+        ringRef.current.style.transform = `rotate(${(thetaDeg * 0.6).toFixed(2)}deg)`;
+      }
+
+      let bestIdx = 0;
+      let bestDepth = -1;
+
+      for (let i = 0; i < SAFETY_PILLARS.length; i += 1) {
+        const card = cards[i];
+        const alpha = ((SAFETY_PILLARS[i].baseAngle - thetaDeg) * Math.PI) / 180;
+        const sinA = Math.sin(alpha);
+        const cosA = Math.cos(alpha);
+        const depth01 = (cosA + 1) / 2;
+
+        const x = sinA * radiusX;
+        const z = cosA * 190;
+        const y = cosA * 24;
+        const rotateY = -sinA * 24;
+        const scale = 0.78 + depth01 * 0.22;
+        const opacity = 0.25 + Math.pow(depth01, 0.25) * 0.75;
+        const zIndex = Math.round(depth01 * 30);
+
+        card.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, ${z.toFixed(2)}px) rotateY(${rotateY.toFixed(2)}deg) scale(${scale.toFixed(4)})`;
+        card.style.opacity = opacity.toFixed(3);
+        card.style.zIndex = String(zIndex);
+
+        if (depth01 > 0.85) {
+          card.setAttribute("data-centered", "true");
+        } else {
+          card.removeAttribute("data-centered");
+        }
+
+        if (depth01 > bestDepth) {
+          bestDepth = depth01;
+          bestIdx = i;
+        }
+      }
+
+      if (bestIdx !== activeIdxRef.current) {
+        activeIdxRef.current = bestIdx;
+        setActiveIdx(bestIdx);
+      }
+    };
+
+    const readTargetProgress = () => {
+      const rect = runway.getBoundingClientRect();
+      const maxScroll = Math.max(1, rect.height - window.innerHeight);
+      const raw = Math.max(0, Math.min(1, -rect.top / maxScroll));
+      return mapOrbitProgress(raw);
+    };
+
+    const tick = () => {
+      rafIdRef.current = 0;
+      if (!isOrbitalDesktop()) {
+        clearInlineStyles();
+        return;
+      }
+      const target = targetProgressRef.current;
+      const diff = target - currentProgressRef.current;
+      if (Math.abs(diff) < 0.0004) {
+        currentProgressRef.current = target;
+        renderOrbit(target);
+        return;
+      }
+      currentProgressRef.current += diff * 0.12;
+      renderOrbit(currentProgressRef.current);
+      if (nearViewportRef.current) {
+        rafIdRef.current = requestAnimationFrame(tick);
+      }
+    };
+
+    const scheduleTick = () => {
+      if (!isOrbitalDesktop()) {
+        clearInlineStyles();
+        return;
+      }
+      targetProgressRef.current = readTargetProgress();
+      if (!rafIdRef.current && nearViewportRef.current) {
+        rafIdRef.current = requestAnimationFrame(tick);
+      }
+    };
+
+    const onResize = () => {
+      if (!isOrbitalDesktop()) {
+        if (rafIdRef.current) {
+          cancelAnimationFrame(rafIdRef.current);
+          rafIdRef.current = 0;
+        }
+        clearInlineStyles();
+        return;
+      }
+      const target = readTargetProgress();
+      targetProgressRef.current = target;
+      currentProgressRef.current = target;
+      renderOrbit(target);
+    };
+
+    let observer;
+    if (typeof IntersectionObserver !== "undefined") {
+      observer = new IntersectionObserver(
+        (entries) => {
+          const near = entries.some((entry) => entry.isIntersecting);
+          nearViewportRef.current = near;
+          if (near) scheduleTick();
+          else if (rafIdRef.current) {
+            cancelAnimationFrame(rafIdRef.current);
+            rafIdRef.current = 0;
+          }
+        },
+        { rootMargin: "220px 0px" }
+      );
+      observer.observe(runway);
+    }
+
+    onResize();
+    window.addEventListener("scroll", scheduleTick, { passive: true });
+    window.addEventListener("resize", onResize, { passive: true });
+
+    return () => {
+      if (rafIdRef.current) cancelAnimationFrame(rafIdRef.current);
+      observer?.disconnect();
+      window.removeEventListener("scroll", scheduleTick);
+      window.removeEventListener("resize", onResize);
+    };
+  }, []);
+
+  const focusCard = useCallback((idx) => {
+    const cards = [card0Ref.current, card1Ref.current, card2Ref.current];
+    if (window.innerWidth < 900) {
+      activeIdxRef.current = idx;
+      setActiveIdx(idx);
+      cards[idx]?.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", inline: "center", block: "nearest" });
+      return;
+    }
+    if (prefersReducedMotion()) {
+      activeIdxRef.current = idx;
+      setActiveIdx(idx);
+      return;
+    }
+    const runway = runwayRef.current;
+    if (!runway) return;
+    const runwayTop = runway.getBoundingClientRect().top + window.scrollY;
+    const maxScroll = Math.max(0, runway.offsetHeight - window.innerHeight);
+    const targetY = runwayTop + SAFETY_PILLARS[idx].scrollStop * maxScroll;
+    window.scrollTo({ top: targetY, behavior: "smooth" });
+  }, []);
+
+  const handleMobileTrackScroll = useCallback(() => {
+    if (window.innerWidth >= 900) return;
+    const track = trackRef.current;
+    if (!track) return;
+    const cards = [card0Ref.current, card1Ref.current, card2Ref.current];
+    const center = track.scrollLeft + track.clientWidth / 2;
+    let closest = 0;
+    let minDist = Infinity;
+    for (let i = 0; i < cards.length; i += 1) {
+      const card = cards[i];
+      if (!card) continue;
+      const cardCenter = card.offsetLeft + card.offsetWidth / 2;
+      const dist = Math.abs(cardCenter - center);
+      if (dist < minDist) {
+        minDist = dist;
+        closest = i;
+      }
+    }
+    if (closest !== activeIdxRef.current) {
+      activeIdxRef.current = closest;
+      setActiveIdx(closest);
+    }
+  }, []);
+
+  const cardRefs = [card0Ref, card1Ref, card2Ref];
+
+  return (
+    <section id="safety-controls" ref={runwayRef} className="orbital-runway" aria-label="Food safety and trust">
+      <div className="orbital-sticky">
+        <div className="orbital-head">
+          <h2 className="landing-section__title">Food Safety & Handoff Controls</h2>
+          <p className="landing-section__sub">
+            Built-in serverless guardrails enforced in DynamoDB and AWS Step Functions.
+          </p>
+        </div>
+
+        <div ref={stageRef} className="orbital-stage">
+          {/* 3D Perspective Elliptical Orbital Path */}
+          <svg className="orbital-ellipse" viewBox="0 0 920 220" fill="none" aria-hidden="true">
+            <ellipse cx="460" cy="110" rx="410" ry="72" stroke="#D6CFC4" strokeWidth="1.5" strokeDasharray="4 6" opacity="0.65" />
+          </svg>
+
+          {/* Central Guardrail Core Hub */}
+          <div className="orbital-core" aria-hidden="true">
+            <div className="orbital-core__halo" />
+            <svg ref={ringRef} className="orbital-core__ring" viewBox="0 0 164 164" fill="none">
+              <circle cx="82" cy="82" r="75" stroke="#D6CFC4" strokeWidth="1.25" strokeDasharray="4 6" />
+              <circle cx="82" cy="7" r="3" fill="#D96B43" />
+              <circle cx="146.95" cy="119.5" r="2.6" fill="#163A2B" opacity="0.65" />
+              <circle cx="17.05" cy="119.5" r="2.6" fill="#163A2B" opacity="0.65" />
+            </svg>
+            <div className="orbital-core__medallion">
+              <svg width="44" height="44" viewBox="0 0 44 44" fill="none">
+                <path d="M22 5L35 10.2v10.2c0 8.2-5.4 15.1-13 17.6-7.6-2.5-13-9.4-13-17.6V10.2L22 5Z" stroke="#163A2B" strokeWidth="2.1" fill="rgba(22, 58, 43, 0.06)" strokeLinejoin="round" />
+                <rect x="16.5" y="20" width="11" height="8.5" rx="2.2" stroke="#163A2B" strokeWidth="1.9" fill="#FAF8F5" />
+                <path d="M19 20v-2.4a3 3 0 0 1 6 0V20" stroke="#163A2B" strokeWidth="1.9" strokeLinecap="round" />
+                <circle cx="22" cy="24.2" r="1.5" fill="#D96B43" />
+              </svg>
+            </div>
+          </div>
+
+          {/* 3 Orbital Showcase Cards (Horizontal Scroll-Snap Track on Mobile < 900px) */}
+          <div ref={trackRef} className="orbital-cards" onScroll={handleMobileTrackScroll}>
+            {SAFETY_PILLARS.map((pillar, idx) => (
+              <article
+                key={pillar.id}
+                ref={cardRefs[idx]}
+                className="orbital-card"
+                onClick={() => {
+                  if (activeIdx !== idx) focusCard(idx);
+                }}
+              >
+                <div className="orbital-card__top">
+                  <span className="orbital-card__tag mono">{pillar.tag}</span>
+                  <span className="orbital-card__icon">
+                    <SafetyPillarIcon id={pillar.id} />
+                  </span>
+                </div>
+                <div className="orbital-card__body">
+                  <h3 className="orbital-card__title">{pillar.title}</h3>
+                  <p className="orbital-card__text">{pillar.desc}</p>
+                </div>
+                <div className="orbital-card__status mono">
+                  <span className="orbital-card__status-dot" aria-hidden="true" />
+                  <span>{pillar.status}</span>
+                </div>
+              </article>
+            ))}
+          </div>
+        </div>
+
+        <div className="orbital-nav" role="tablist" aria-label="Food safety guardrails">
+          {SAFETY_PILLARS.map((pillar, idx) => {
+            const isActive = activeIdx === idx;
+            return (
+              <button
+                key={pillar.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                className={`orbital-pill mono${isActive ? " orbital-pill--active" : ""}`}
+                onClick={() => focusCard(idx)}
+              >
+                {pillar.pillLabel}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function ClockDigitDrum({ digit }) {
+  return (
+    <span className="clock-digit" aria-hidden="true">
+      <span className="clock-digit__strip" style={{ "--digit": digit }}>
+        {ROLL_DIGITS.map((d) => (
+          <span key={d} className="clock-digit__cell">
+            {d}
+          </span>
+        ))}
+      </span>
+    </span>
+  );
+}
+
+function SingleNightSection({ onEnterApp }) {
+  const runwayRef = useRef(null);
+  const barFillRef = useRef(null);
+  const card0Ref = useRef(null);
+  const card1Ref = useRef(null);
+  const card2Ref = useRef(null);
+  const card3Ref = useRef(null);
+
+  const nearViewportRef = useRef(true);
+  const targetProgressRef = useRef(0);
+  const currentProgressRef = useRef(0);
+  const lastMinsRef = useRef(45);
+  const activeIdxRef = useRef(0);
+  const rafIdRef = useRef(0);
+
+  const [displayMins, setDisplayMins] = useState(45);
+  const [activeIdx, setActiveIdx] = useState(0);
+
+  useEffect(() => {
+    const runway = runwayRef.current;
+    const cards = [card0Ref.current, card1Ref.current, card2Ref.current, card3Ref.current];
+    if (!runway || cards.some((c) => !c)) return undefined;
+
+    const isDrumDesktop = () => window.innerWidth >= 900 && !prefersReducedMotion();
+
+    const clearInlineStyles = () => {
+      for (const card of cards) {
+        card.style.removeProperty("transform");
+        card.style.removeProperty("opacity");
+        card.style.removeProperty("z-index");
+        card.style.removeProperty("pointer-events");
+        card.removeAttribute("data-centered");
+      }
+      if (barFillRef.current) {
+        barFillRef.current.style.transform = `scaleX(${((lastMinsRef.current - 45) / 40).toFixed(4)})`;
+      }
+    };
+
+    const renderDrum = (progress) => {
+      if (!isDrumDesktop()) {
+        clearInlineStyles();
+        return;
+      }
+
+      const thetaDeg = progress * 270;
+      const rawMins = progressToNightMinutes(progress);
+      const roundedMins = Math.round(rawMins);
+
+      if (barFillRef.current) {
+        const fillPct = Math.max(0, Math.min(1, (rawMins - 45) / 40));
+        barFillRef.current.style.transform = `scaleX(${fillPct.toFixed(4)})`;
+      }
+
+      if (roundedMins !== lastMinsRef.current) {
+        lastMinsRef.current = roundedMins;
+        setDisplayMins(roundedMins);
+      }
+
+      let bestIdx = 0;
+      let bestCos = -2;
+
+      for (let i = 0; i < NIGHT_STEPS.length; i += 1) {
+        const card = cards[i];
+        const alpha = ((NIGHT_STEPS[i].baseAngle - thetaDeg) * Math.PI) / 180;
+        const sinA = Math.sin(alpha);
+        const cosA = Math.cos(alpha);
+        const depth01 = (cosA + 1) / 2;
+
+        const y = sinA * 195;
+        const z = cosA * 180;
+        const rotateX = -sinA * 24;
+        const scale = 0.8 + depth01 * 0.2;
+        const opacity = cosA >= 0 ? 0.48 + cosA * 0.52 : Math.max(0, 0.48 * (1 + cosA / 0.42));
+        const zIndex = Math.round(depth01 * 30);
+
+        card.style.transform = `translate3d(0, ${y.toFixed(2)}px, ${z.toFixed(2)}px) rotateX(${rotateX.toFixed(2)}deg) scale(${scale.toFixed(4)})`;
+        card.style.opacity = opacity.toFixed(3);
+        card.style.zIndex = String(zIndex);
+        card.style.pointerEvents = opacity < 0.2 ? "none" : "auto";
+
+        if (cosA > 0.85) {
+          card.setAttribute("data-centered", "true");
+        } else {
+          card.removeAttribute("data-centered");
+        }
+
+        if (cosA > bestCos) {
+          bestCos = cosA;
+          bestIdx = i;
+        }
+      }
+
+      if (bestIdx !== activeIdxRef.current) {
+        activeIdxRef.current = bestIdx;
+        setActiveIdx(bestIdx);
+      }
+    };
+
+    const readTargetProgress = () => {
+      const rect = runway.getBoundingClientRect();
+      const maxScroll = Math.max(1, rect.height - window.innerHeight);
+      const raw = Math.max(0, Math.min(1, -rect.top / maxScroll));
+      return mapNightProgress(raw);
+    };
+
+    const tick = () => {
+      rafIdRef.current = 0;
+      if (!isDrumDesktop()) {
+        clearInlineStyles();
+        return;
+      }
+      const target = targetProgressRef.current;
+      const diff = target - currentProgressRef.current;
+      if (Math.abs(diff) < 0.0004) {
+        currentProgressRef.current = target;
+        renderDrum(target);
+        return;
+      }
+      currentProgressRef.current += diff * 0.12;
+      renderDrum(currentProgressRef.current);
+      if (nearViewportRef.current) {
+        rafIdRef.current = requestAnimationFrame(tick);
+      }
+    };
+
+    const scheduleTick = () => {
+      if (!isDrumDesktop()) {
+        clearInlineStyles();
+        return;
+      }
+      targetProgressRef.current = readTargetProgress();
+      if (!rafIdRef.current && nearViewportRef.current) {
+        rafIdRef.current = requestAnimationFrame(tick);
+      }
+    };
+
+    const onResize = () => {
+      if (!isDrumDesktop()) {
+        if (rafIdRef.current) {
+          cancelAnimationFrame(rafIdRef.current);
+          rafIdRef.current = 0;
+        }
+        clearInlineStyles();
+        return;
+      }
+      const target = readTargetProgress();
+      targetProgressRef.current = target;
+      currentProgressRef.current = target;
+      renderDrum(target);
+    };
+
+    let runwayObserver;
+    let mobileObserver;
+    if (typeof IntersectionObserver !== "undefined") {
+      runwayObserver = new IntersectionObserver(
+        (entries) => {
+          const near = entries.some((entry) => entry.isIntersecting);
+          nearViewportRef.current = near;
+          if (near) scheduleTick();
+          else if (rafIdRef.current) {
+            cancelAnimationFrame(rafIdRef.current);
+            rafIdRef.current = 0;
+          }
+        },
+        { rootMargin: "220px 0px" }
+      );
+      runwayObserver.observe(runway);
+
+      // Mobile (< 900px) IntersectionObserver to update sticky mini clock pill as user scrolls stacked cards
+      mobileObserver = new IntersectionObserver(
+        (entries) => {
+          if (window.innerWidth >= 900 || prefersReducedMotion()) return;
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const idx = Number(entry.target.getAttribute("data-step-idx"));
+            if (!Number.isFinite(idx) || idx === activeIdxRef.current) continue;
+            const mins = NIGHT_STEPS[idx].mins;
+            activeIdxRef.current = idx;
+            lastMinsRef.current = mins;
+            setActiveIdx(idx);
+            setDisplayMins(mins);
+            if (barFillRef.current) {
+              barFillRef.current.style.transform = `scaleX(${((mins - 45) / 40).toFixed(4)})`;
+            }
+          }
+        },
+        { rootMargin: "-32% 0px -48% 0px", threshold: 0.1 }
+      );
+      for (const card of cards) {
+        mobileObserver.observe(card);
+      }
+    }
+
+    onResize();
+    window.addEventListener("scroll", scheduleTick, { passive: true });
+    window.addEventListener("resize", onResize, { passive: true });
+
+    return () => {
+      if (rafIdRef.current) cancelAnimationFrame(rafIdRef.current);
+      runwayObserver?.disconnect();
+      mobileObserver?.disconnect();
+      window.removeEventListener("scroll", scheduleTick);
+      window.removeEventListener("resize", onResize);
+    };
+  }, []);
+
+  const focusStep = useCallback((idx) => {
+    const cards = [card0Ref.current, card1Ref.current, card2Ref.current, card3Ref.current];
+    if (window.innerWidth < 900 || prefersReducedMotion()) {
+      const mins = NIGHT_STEPS[idx].mins;
+      activeIdxRef.current = idx;
+      lastMinsRef.current = mins;
+      setActiveIdx(idx);
+      setDisplayMins(mins);
+      if (barFillRef.current) {
+        barFillRef.current.style.transform = `scaleX(${((mins - 45) / 40).toFixed(4)})`;
+      }
+      cards[idx]?.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "center" });
+      return;
+    }
+    const runway = runwayRef.current;
+    if (!runway) return;
+    const runwayTop = runway.getBoundingClientRect().top + window.scrollY;
+    const maxScroll = Math.max(0, runway.offsetHeight - window.innerHeight);
+    const targetY = runwayTop + NIGHT_STEPS[idx].scrollStop * maxScroll;
+    window.scrollTo({ top: targetY, behavior: "smooth" });
+  }, []);
+
+  const hour = 10 + Math.floor(displayMins / 60);
+  const minute = displayMins % 60;
+  const h1 = Math.floor(hour / 10);
+  const h2 = hour % 10;
+  const m1 = Math.floor(minute / 10);
+  const m2 = minute % 10;
+  const elapsedLabel = `+${String(Math.max(0, displayMins - 45)).padStart(2, "0")} min`;
+  const formattedClock = `${hour}:${String(minute).padStart(2, "0")} PM`;
+  const cardRefs = [card0Ref, card1Ref, card2Ref, card3Ref];
+
+  return (
+    <section id="night-walkthrough" ref={runwayRef} className="night-runway" aria-label="Example single-night rescue walkthrough">
+      <div className="night-sticky">
+        <div className="night-split">
+          {/* Left Column: Heading + Live-Ticking Digital Clock + Timestamp Chips */}
+          <div className="night-left">
+            <div className="night-head">
+              <span className="landing-eyebrow">Example Walkthrough</span>
+              <h2 className="landing-section__title">How a single night plays out</h2>
+            </div>
+
+            {/* Mobile (< 900px) sticky mini clock pill */}
+            <div className="night-mobile-clock mono" aria-hidden="true">
+              <strong className="night-mobile-clock__time">{formattedClock}</strong>
+              <span className="night-mobile-clock__sep">·</span>
+              <span className="night-mobile-clock__elapsed">{elapsedLabel}</span>
+            </div>
+
+            {/* Desktop & Reduced-Motion Architectural Digital Clock Enclosure */}
+            <div className="night-clock">
+              <div className="night-clock__top">
+                <span className="night-clock__live mono">
+                  <span>LIVE RESCUE TIMELINE</span>
+                </span>
+                <span className="night-clock__elapsed mono">{elapsedLabel}</span>
+              </div>
+
+              <div className="night-clock__readout mono" aria-label={formattedClock}>
+                <ClockDigitDrum digit={h1} />
+                <ClockDigitDrum digit={h2} />
+                <span className="night-clock__colon" aria-hidden="true">:</span>
+                <ClockDigitDrum digit={m1} />
+                <ClockDigitDrum digit={m2} />
+                <sup className="night-clock__ampm">PM</sup>
+              </div>
+
+              <div className="night-clock__static-range mono">
+                10:45 PM — 11:25 PM · 40 min rescue
+              </div>
+
+              <div className="night-clock__rail">
+                <div className="night-clock__rail-track">
+                  <div ref={barFillRef} className="night-clock__rail-fill" />
+                </div>
+                <span className="night-clock__caption">
+                  40 mins from buffet close to hot meals delivered
+                </span>
+              </div>
+            </div>
+
+            <div className="night-chips" role="tablist" aria-label="Walkthrough timestamps">
+              {NIGHT_STEPS.map((step, idx) => {
+                const isActive = activeIdx === idx;
+                return (
+                  <button
+                    key={step.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    className={`night-chip mono${isActive ? " night-chip--active" : ""}`}
+                    onClick={() => focusStep(idx)}
+                  >
+                    {step.time}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              className="night-portal-cta"
+              onClick={() => onEnterApp("host")}
+            >
+              <span>Open Host Portal</span>
+              <span className="night-portal-cta__arrow" aria-hidden="true">→</span>
+            </button>
+          </div>
+
+          {/* Right Column: 3D Vertical Rotating Card Drum */}
+          <div className="night-drum">
+            <svg className="night-drum__arc" viewBox="0 0 120 520" fill="none" aria-hidden="true">
+              <path d="M22 18 C108 135, 108 385, 22 502" stroke="#D6CFC4" strokeWidth="1.5" strokeDasharray="4 6" opacity="0.65" />
+            </svg>
+            <div className="night-drum__fade night-drum__fade--top" aria-hidden="true" />
+            <div className="night-drum__fade night-drum__fade--bottom" aria-hidden="true" />
+
+            <div className="night-drum__cards">
+              {NIGHT_STEPS.map((step, idx) => (
+                <article
+                  key={step.id}
+                  ref={cardRefs[idx]}
+                  data-step-idx={idx}
+                  className={`night-card${activeIdx === idx ? " night-card--mobile-active" : ""}`}
+                  onClick={() => {
+                    if (activeIdx !== idx) focusStep(idx);
+                  }}
+                >
+                  <div className="night-card__top">
+                    <span className="night-card__time mono">{step.time}</span>
+                    <span className="night-card__step mono">{step.stepLabel}</span>
+                  </div>
+                  <h3 className="night-card__title">{step.title}</h3>
+                  <p className="night-card__desc">{step.desc}</p>
+                </article>
+              ))}
+            </div>
           </div>
         </div>
       </div>
@@ -896,141 +2111,51 @@ export default function LandingPage({ demoToolsEnabled, onEnterApp }) {
         <HowItWorksSection roleTab={roleTab} onSelectRole={setRoleTab} />
 
         {/* 4. Interactive Event Waste Estimator */}
-        <section className="landing-section" aria-label="Event waste estimator">
-          <div className="landing-calc">
-            <div>
-              <h2 className="landing-section__title">Event Surplus Estimator</h2>
-              <p className="landing-section__sub">
-                Estimate typical post-event surplus from guest count (illustrative catering averages).
-              </p>
+        <EventEstimatorSection
+          eventType={eventType}
+          onSelectEventType={setEventType}
+          guests={guests}
+          onChangeGuests={setGuests}
+          estimate={estimate}
+          onEnterApp={onEnterApp}
+        />
 
-              <div className="landing-calc__types" role="group" aria-label="Event type">
-                {EVENT_TYPES.map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    className={`btn btn-sm ${eventType === id ? "btn-forest" : "btn-secondary"}`}
-                    onClick={() => setEventType(id)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+        {/* 5. Food Safety & Trust Shield (3D Wrap-Around Orbital Showcase) */}
+        <SafetyOrbitSection />
 
-              <label className="landing-calc__slider">
-                <span>Guest count: <strong className="mono">{guests} guests</strong></span>
-                <input type="range" min={50} max={1000} step={25} value={guests} onChange={(e) => setGuests(Number(e.target.value))} />
-              </label>
-            </div>
+        {/* 6. Scroll-Driven Single-Night Walkthrough (Digital Clock + 3D Vertical Card Drum) */}
+        <SingleNightSection onEnterApp={onEnterApp} />
 
-            <div className="landing-calc__outputs">
-              <div className="landing-metric">
-                <span className="landing-metric__label">Est. Surplus Trays</span>
-                <span className="landing-metric__val mono">{estimate.surplusTrays} {pluralizeTrays(estimate.surplusTrays)}</span>
-              </div>
-              <div className="landing-metric">
-                <span className="landing-metric__label">Est. Meals Rescuable</span>
-                <span className="landing-metric__val landing-metric__val--emerald mono">~{estimate.surplusMeals} meals</span>
-              </div>
-              <div className="landing-metric">
-                <span className="landing-metric__label">Est. CO₂e Avoided</span>
-                <span className="landing-metric__val landing-metric__val--forest mono">~{estimate.co2Kg} kg</span>
-              </div>
-              <p className="landing-calc__note">
-                Estimates assume {Math.round(estimate.surplusRate * 100)}% catered surplus, {AVG_MEALS_PER_TRAY} meals/tray, 0.35 kg/meal, and 2.5 kg CO₂e/kg food waste.
-              </p>
-            </div>
-          </div>
-        </section>
+        {/* 7. Scroll-Driven Spatial Dispatch Video Showcase */}
+        <SpatialDispatchShowcase />
 
-        {/* 5. Food Safety & Trust Shield */}
-        <section className="landing-section" aria-label="Food safety and trust">
-          <h2 className="landing-section__title">Food Safety & Handoff Controls</h2>
-          <p className="landing-section__sub">Built-in serverless guardrails enforced in DynamoDB and AWS Step Functions.</p>
-          <div className="landing-steps-grid" style={{ marginTop: "14px" }}>
-            {SAFETY_PILLARS.map(([title, desc]) => (
-              <div key={title} className="landing-card">
-                <h3 className="landing-card__title">{title}</h3>
-                <p className="landing-card__text">{desc}</p>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* 6. Host Perks + Example Single-Night Timeline */}
-        <section className="landing-section landing-two-col" aria-label="Host benefits and example timeline">
-          <div className="landing-card">
-            <span className="landing-eyebrow">For Kitchens & Caterers</span>
-            <h2 className="landing-section__title" style={{ marginTop: "6px" }}>Built for closing time at 11:30 PM</h2>
-            <ul className="landing-perks-list">
-              <li><strong>Clear surplus trays faster:</strong> Post once with exact dish counts instead of making late-night calls.</li>
-              <li><strong>Automatic multi-volunteer splits:</strong> Large leftover batches divide safely across multiple volunteers with zero over-claiming.</li>
-              <li><strong>Low-friction gate handoff:</strong> Drop a single GPS map pin and share one 4-digit Pickup PIN when volunteers arrive.</li>
-            </ul>
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => onEnterApp("host")}>
-              Open Host Portal
-            </button>
-          </div>
-
-          <div className="landing-card">
-            <span className="landing-eyebrow">Example Walkthrough</span>
-            <h2 className="landing-section__title" style={{ marginTop: "6px" }}>How a single night plays out</h2>
-            <ol className="landing-timeline">
-              {EXAMPLE_TIMELINE.map(([time, title, desc]) => (
-                <li key={time} className="landing-timeline__item">
-                  <span className="landing-timeline__time mono">{time}</span>
-                  <div>
-                    <div className="landing-timeline__title">{title}</div>
-                    <p className="landing-card__text">{desc}</p>
-                  </div>
-                </li>
-              ))}
-            </ol>
-          </div>
-        </section>
-
-        {/* 7. Rough Bento Highlights + Interactive Live Listing Preview */}
+        {/* 8. Platform Highlights + Interactive Live Listing Preview */}
         <section className="landing-section" aria-label="Platform highlights">
           <div className="landing-bento">
-            <div className="landing-card">
-              <span className="landing-eyebrow">Spatial Dispatch</span>
-              <h3 className="landing-card__title">Map-first pickup routing</h3>
-              <p className="landing-card__text">
-                Every batch stores 6-decimal GPS coordinates, renders on a live Leaflet dispatch map with nearest-first sorting,
-                and generates one-tap Google Maps Directions links inside email alerts.
-              </p>
-              <svg className="landing-route-svg" viewBox="0 0 420 110" fill="none" aria-hidden="true">
-                <rect width="420" height="110" rx="10" fill="var(--bg-subtle)" />
-                <path d="M58 68 C130 22, 210 92, 355 44" stroke="var(--forest)" strokeWidth="2.5" strokeDasharray="6 5" />
-                <path d="M58 68 C145 78, 220 84, 308 82" stroke="var(--terracotta)" strokeWidth="2" strokeDasharray="5 5" />
-                <circle cx="58" cy="68" r="9" fill="var(--terracotta)" />
-                <circle cx="355" cy="44" r="8" fill="var(--emerald)" />
-                <circle cx="308" cy="82" r="7" fill="var(--royal)" />
-              </svg>
-            </div>
-
             <HeroPreviewCard liveBatch={impact.openBatch} nowMs={nowMs} onEnterApp={onEnterApp} />
 
-            <div className="landing-card">
-              <span className="landing-eyebrow">Zero Double-Claims</span>
-              <h3 className="landing-card__title">Atomic partial inventory</h3>
-              <p className="landing-card__text">
-                Pre-read-free DynamoDB conditional writes ensure dish quantities never go negative—even when multiple volunteers claim simultaneously.
-              </p>
-            </div>
+            <div className="landing-bento__stack">
+              <div className="landing-card">
+                <span className="landing-eyebrow">Zero Double-Claims</span>
+                <h3 className="landing-card__title">Atomic partial inventory</h3>
+                <p className="landing-card__text">
+                  Pre-read-free DynamoDB conditional writes ensure dish quantities never go negative—even when multiple volunteers claim simultaneously.
+                </p>
+              </div>
 
-            <div className="landing-card">
-              <span className="landing-eyebrow">Built to Stay Open</span>
-              <h3 className="landing-card__title">Zero commission · Serverless</h3>
-              <p className="landing-card__text">
-                Designed on free-tier serverless infrastructure (HTTP API, Lambda, DynamoDB, Step Functions, SNS Email) with zero platform fees.
-              </p>
+              <div className="landing-card">
+                <span className="landing-eyebrow">Built to Stay Open</span>
+                <h3 className="landing-card__title">Zero commission · Serverless</h3>
+                <p className="landing-card__text">
+                  Designed on free-tier serverless infrastructure (HTTP API, Lambda, DynamoDB, Step Functions, SNS Email) with zero platform fees.
+                </p>
+              </div>
             </div>
           </div>
         </section>
 
         {/* 8. Persona FAQ Accordion */}
-        <section className="landing-section" aria-label="Frequently asked questions">
+        <section id="common-questions" className="landing-section" aria-label="Frequently asked questions">
           <div className="landing-section__head">
             <h2 className="landing-section__title">Common Questions</h2>
             <div className="filter-pills" role="tablist" aria-label="FAQ persona">
@@ -1064,6 +2189,9 @@ export default function LandingPage({ demoToolsEnabled, onEnterApp }) {
           </div>
         </section>
       </main>
+
+      {/* 9. Deep Forest Footer + Interactive Draggable Stickers Kitchen Tray */}
+      <LandingFooter onEnterApp={onEnterApp} />
     </div>
   );
 }
