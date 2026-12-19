@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   BATCH_STATUS,
   buildMapsDirectionsUrl,
+  CLAIM_STATUS,
   clamp,
   clamp01,
   computeClockOffset,
@@ -11,15 +12,24 @@ import {
   computeRemainingRatio,
   easeInOutCubic,
   estimateEventWaste,
-  filterAndSortBatches,
+  formatClaimBreakdown,
   formatClaimDishes,
+  formatCompactDistance,
   formatCountdown,
   formatDistance,
   formatRelativeSync,
+  formatShortTime,
   formatStatusLabel,
   formatTimestamp,
+  getHostActiveBatches,
+  getHostClaimedItems,
+  getHostExpiredBatches,
+  getHostPastDeliveries,
   getSafetyUrgency,
+  getVolunteerActiveBatches,
+  getVolunteerPastOrders,
   hasValidCoords,
+  hasVolunteerActiveClaim,
   haversineKm,
   isClaimTimerCritical,
   isExpiringCandidate,
@@ -62,6 +72,11 @@ describe("frontend geo utilities", () => {
   });
 
   it("formats distances across meter, decimal-km, integer-km, and invalid cases", () => {
+    assert.equal(formatCompactDistance(0.002), "10 m");
+    assert.equal(formatCompactDistance(0.453), "450 m");
+    assert.equal(formatCompactDistance(1.84), "1.8 km");
+    assert.equal(formatCompactDistance(14.6), "15 km");
+    assert.equal(formatCompactDistance(-1), "");
     assert.equal(formatDistance(0.002), "10 m away");
     assert.equal(formatDistance(0.453), "450 m away");
     assert.equal(formatDistance(2.14), "2.1 km away");
@@ -98,6 +113,8 @@ describe("frontend time utilities", () => {
 
     assert.equal(formatTimestamp(null), "--");
     assert.notEqual(formatTimestamp(Date.now()), "--");
+    assert.equal(formatShortTime(null), "");
+    assert.notEqual(formatShortTime(Date.now()), "");
     assert.equal(formatRelativeSync(null, 5000), "Syncing...");
     assert.equal(formatRelativeSync(4500, 5000), "Synced just now");
     assert.equal(formatRelativeSync(6000, 5000), "Synced just now");
@@ -126,28 +143,136 @@ describe("frontend batch, stats, sorting, urgency, and host form utilities", () 
     });
   });
 
-  it("filters and sorts batches by active, delivered, all, nearest, expiring, and newest", () => {
+  it("filters Active volunteer feed and extracts volunteer-scoped Past Orders accurately", () => {
+    const richBatches = [
+      { batchId: "open-1", status: BATCH_STATUS.OPEN, expired: false, traysAvailable: 10, createdAt: 100, expiresAt: 5000, claimsList: [] },
+      {
+        batchId: "partial-mine",
+        status: BATCH_STATUS.PARTIALLY_CLAIMED,
+        expired: false,
+        traysAvailable: 4,
+        createdAt: 200,
+        expiresAt: 3000,
+        claimsList: [
+          { claimId: "c1", volunteerId: "vol-priya", status: CLAIM_STATUS.DELIVERED, deliveredAt: 900, traysCount: 6 },
+          { claimId: "c2", volunteerId: "vol-rohan", status: CLAIM_STATUS.CLAIMED, traysCount: 4 },
+        ],
+      },
+      {
+        batchId: "claimed-other",
+        status: BATCH_STATUS.CLAIMED,
+        expired: false,
+        traysAvailable: 0,
+        createdAt: 250,
+        expiresAt: 4000,
+        claimsList: [{ claimId: "c3", volunteerId: "vol-rohan", status: CLAIM_STATUS.CLAIMED, traysCount: 8 }],
+      },
+      {
+        batchId: "expired-checkedin-mine",
+        status: BATCH_STATUS.CHECKED_IN,
+        expired: true,
+        traysAvailable: 0,
+        createdAt: 280,
+        expiresAt: 1000,
+        claimsList: [{ claimId: "c4", volunteerId: "vol-priya", status: CLAIM_STATUS.CHECKED_IN, traysCount: 5 }],
+      },
+      {
+        batchId: "delivered-both",
+        status: BATCH_STATUS.DELIVERED,
+        expired: false,
+        traysAvailable: 0,
+        createdAt: 300,
+        expiresAt: 4500,
+        claimsList: [
+          { claimId: "c5", volunteerId: "vol-priya", status: CLAIM_STATUS.DELIVERED, deliveredAt: 1200, traysCount: 3 },
+          { claimId: "c6", volunteerId: "vol-rohan", status: CLAIM_STATUS.DELIVERED, deliveredAt: 1300, traysCount: 5 },
+        ],
+      },
+      { batchId: "legacy-open", isLegacy: true, status: BATCH_STATUS.OPEN, expired: false, traysAvailable: 5, createdAt: 400, expiresAt: 6000, claimsList: [] },
+    ];
+
+    assert.equal(hasVolunteerActiveClaim(richBatches[3], "vol-priya"), true);
+    assert.equal(hasVolunteerActiveClaim(richBatches[3], "vol-rohan"), false);
+    assert.equal(hasVolunteerActiveClaim(richBatches[1], "vol-priya"), false);
+
     assert.deepEqual(
-      filterAndSortBatches({ batches: sampleBatches, filterMode: "active", sortMode: "expiring", distanceMap: new Map() }).map((b) => b.batchId),
-      ["b2", "b1"]
+      getVolunteerActiveBatches({ batches: richBatches, volunteerId: "vol-priya", sortMode: "newest", distanceMap: new Map() }).map((b) => b.batchId),
+      ["expired-checkedin-mine", "partial-mine", "open-1"]
     );
     assert.deepEqual(
-      filterAndSortBatches({ batches: sampleBatches, filterMode: "delivered", sortMode: "newest", distanceMap: new Map() }).map((b) => b.batchId),
-      ["b5", "b3"]
+      getVolunteerActiveBatches({ batches: richBatches, volunteerId: "vol-rohan", sortMode: "newest", distanceMap: new Map() }).map((b) => b.batchId),
+      ["claimed-other", "partial-mine", "open-1"]
     );
     assert.deepEqual(
-      filterAndSortBatches({
-        batches: sampleBatches,
-        filterMode: "all",
+      getVolunteerActiveBatches({
+        batches: richBatches,
+        volunteerId: "vol-priya",
         sortMode: "nearest",
-        distanceMap: new Map([["b1", 5.2], ["b3", 1.1]]),
+        distanceMap: new Map([["open-1", 1.2], ["partial-mine", 4.5]]),
       }).map((b) => b.batchId),
-      ["b3", "b1", "b5", "b4", "b2"]
+      ["open-1", "partial-mine", "expired-checkedin-mine"]
     );
     assert.deepEqual(
-      filterAndSortBatches({ batches: sampleBatches, filterMode: "all", sortMode: "expiring", distanceMap: new Map() }).map((b) => b.batchId),
-      ["b2", "b1", "b4", "b5", "b3"]
+      getVolunteerActiveBatches({ batches: richBatches, volunteerId: "vol-priya", sortMode: "expiring", distanceMap: new Map() }).map((b) => b.batchId),
+      ["partial-mine", "open-1", "expired-checkedin-mine"]
     );
+
+    const priyaPast = getVolunteerPastOrders(richBatches, "vol-priya");
+    assert.deepEqual(priyaPast.map((o) => `${o.batch.batchId}:${o.claim.claimId}`), ["delivered-both:c5", "partial-mine:c1"]);
+    assert.deepEqual(getVolunteerPastOrders(richBatches, "vol-rohan").map((o) => o.claim.claimId), ["c6"]);
+    assert.deepEqual(getVolunteerPastOrders(richBatches, "vol-new"), []);
+    assert.deepEqual(getVolunteerPastOrders(richBatches, "   "), []);
+  });
+
+  it("filters and sorts Host Portal Active, Claimed, Past Deliveries, and Expired tabs accurately", () => {
+    const hostBatches = [
+      { batchId: "a-old", status: BATCH_STATUS.OPEN, expired: false, traysAvailable: 8, createdAt: 100, expiresAt: 5000, claimsList: [] },
+      {
+        batchId: "a-partial",
+        status: BATCH_STATUS.PARTIALLY_CLAIMED,
+        expired: false,
+        traysAvailable: 4,
+        createdAt: 300,
+        expiresAt: 6000,
+        claimsList: [
+          { claimId: "c-late", volunteerId: "vol-rohan", status: CLAIM_STATUS.CLAIMED, claimExpiresAt: 4000, traysCount: 4 },
+          { claimId: "c-soon", volunteerId: "vol-priya", status: CLAIM_STATUS.CLAIMED, claimExpiresAt: 2000, traysCount: 3 },
+          { claimId: "c-in", volunteerId: "vol-aarav", status: CLAIM_STATUS.CHECKED_IN, checkedInAt: 1500, traysCount: 2 },
+          { claimId: "c-done1", volunteerId: "vol-meera", status: CLAIM_STATUS.DELIVERED, deliveredAt: 1100, traysCount: 3 },
+        ],
+      },
+      {
+        batchId: "exp-1",
+        status: BATCH_STATUS.EXPIRED,
+        expired: true,
+        traysAvailable: 0,
+        createdAt: 150,
+        expiresAt: 1800,
+        claimsList: [],
+      },
+      {
+        batchId: "exp-partial",
+        status: BATCH_STATUS.PARTIALLY_DELIVERED,
+        expired: true,
+        traysAvailable: 0,
+        createdAt: 200,
+        expiresAt: 2400,
+        claimsList: [
+          { claimId: "c-done2", volunteerId: "vol-priya", status: CLAIM_STATUS.DELIVERED, deliveredAt: 2100, traysCount: 6 },
+        ],
+      },
+      { batchId: "leg", isLegacy: true, status: BATCH_STATUS.OPEN, expired: false, traysAvailable: 5, createdAt: 900, expiresAt: 9000, claimsList: [{ claimId: "c-leg", volunteerId: "vol-x", status: CLAIM_STATUS.CLAIMED }] },
+    ];
+
+    assert.equal(formatClaimBreakdown({ itemBreakdown: [{ name: "Paneer", qty: 8 }, { name: "Dal", qty: 3 }] }), "8× Paneer, 3× Dal");
+    assert.equal(formatClaimBreakdown({ traysCount: 4 }), "");
+
+    assert.deepEqual(getHostActiveBatches(hostBatches).map((b) => b.batchId), ["a-partial", "a-old"]);
+    assert.deepEqual(getHostClaimedItems(hostBatches).map((x) => x.claim.claimId), ["c-soon", "c-late", "c-in"]);
+    assert.deepEqual(getHostPastDeliveries(hostBatches).map((x) => x.claim.claimId), ["c-done2", "c-done1"]);
+    assert.deepEqual(getHostExpiredBatches(hostBatches).map((b) => b.batchId), ["exp-partial", "exp-1"]);
+    assert.deepEqual(getHostActiveBatches([]), []);
+    assert.deepEqual(getHostClaimedItems([]), []);
   });
 
   it("evaluates pickability, expiry candidacy, and urgency thresholds for demo and standard modes", () => {
@@ -163,9 +288,9 @@ describe("frontend batch, stats, sorting, urgency, and host form utilities", () 
     assert.equal(getSafetyUrgency(20000, true), "critical");
     assert.equal(getSafetyUrgency(45000, true), "urgent");
     assert.equal(getSafetyUrgency(80000, true), "normal");
-    assert.equal(getSafetyUrgency(5 * 60 * 1000, false), "critical");
-    assert.equal(getSafetyUrgency(20 * 60 * 1000, false), "urgent");
-    assert.equal(getSafetyUrgency(40 * 60 * 1000, false), "normal");
+    assert.equal(getSafetyUrgency(4 * 60 * 1000, false), "critical");
+    assert.equal(getSafetyUrgency(14 * 60 * 1000, false), "urgent");
+    assert.equal(getSafetyUrgency(20 * 60 * 1000, false), "normal");
 
     assert.equal(isClaimTimerCritical(null, true), false);
     assert.equal(isClaimTimerCritical(9000, true), true);

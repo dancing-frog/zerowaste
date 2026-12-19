@@ -24,7 +24,7 @@ export default function App() {
   const [volunteerId, setVolunteerId] = useState(readInitialVolunteerId), [batches, setBatches] = useState([]);
   const [loading, setLoading] = useState(true), [isSyncing, setIsSyncing] = useState(false), [syncError, setSyncError] = useState(null);
   const [lastSyncedAt, setLastSyncedAt] = useState(null), [clockOffsetMs, setClockOffsetMs] = useState(0), [localNowMs, setLocalNowMs] = useState(() => Date.now());
-  const [busyByBatch, setBusyByBatch] = useState({}), [toasts, setToasts] = useState([]), [demoPresets, setDemoPresets] = useState([]);
+  const [busyByBatch, setBusyByBatch] = useState({}), [toasts, setToasts] = useState([]);
 
   const toastSeq = useRef(0), includeHostRef = useRef(false);
   const isAppRoute = route === "/app", showDemoUi = ENABLE_DEMO_TOOLS && demoActive, includeHostFields = activeTab === "host", nowMs = localNowMs + clockOffsetMs;
@@ -51,13 +51,6 @@ export default function App() {
   const handleToggleDemo = useCallback(() => {
     if (demoActive) { setDemoActive(false); setActiveTab("volunteer"); } else setDemoActive(true);
   }, [demoActive]);
-
-  useEffect(() => {
-    if (!ENABLE_DEMO_TOOLS) return undefined;
-    let cancelled = false;
-    import("./demo/demoPresets.js").then((m) => { if (!cancelled && Array.isArray(m.DEMO_PRESETS)) setDemoPresets(m.DEMO_PRESETS); }).catch(() => {});
-    return () => { cancelled = true; };
-  }, []);
 
   useEffect(() => {
     if (!isAppRoute) return undefined;
@@ -153,7 +146,7 @@ export default function App() {
       <main className={`app-main${showDemoUi ? "" : " app-main--no-drawer"}`}>
         {syncError && <div className="inline-banner inline-banner--error" role="alert"><span>Live sync paused: {syncError}</span><button type="button" className="btn btn-secondary btn-sm" onClick={() => refreshBatches({ includeHostFields })}>Retry Now</button></div>}
         {activeTab === "volunteer" && <VolunteerDispatch batches={batches} loading={loading} nowMs={nowMs} volunteerId={volunteerId} busyByBatch={busyByBatch} onClaim={handleClaim} onCancel={handleCancel} onCheckin={handleCheckin} onDeliver={handleDeliver} />}
-        {activeTab === "host" && <HostPortal batches={batches} loading={loading} nowMs={nowMs} presets={showDemoUi ? demoPresets : []} onCreateBatch={handleCreateBatch} onPushToast={pushToast} />}
+        {activeTab === "host" && <HostPortal batches={batches} loading={loading} nowMs={nowMs} onCreateBatch={handleCreateBatch} onPushToast={pushToast} />}
         {activeTab === "arena" && showDemoUi && ConcurrencyArena && <Suspense fallback={<div className="lazy-fallback">Loading Concurrency Arena...</div>}><ConcurrencyArena batches={batches} onRefreshBatches={() => refreshBatches({ includeHostFields: false })} onPushToast={pushToast} /></Suspense>}
       </main>
       {showDemoUi && AwsProofDrawer && <Suspense fallback={null}><AwsProofDrawer lastSyncedAt={lastSyncedAt} /></Suspense>}

@@ -14,7 +14,9 @@ function createOsmMap(el) {
   const ro = new ResizeObserver(() => map.invalidateSize());
   ro.observe(el);
   const raf = requestAnimationFrame(() => map.invalidateSize());
-  return { map, destroy: () => { cancelAnimationFrame(raf); ro.disconnect(); map.remove(); } };
+  const t1 = window.setTimeout(() => map.invalidateSize(), 120);
+  const t2 = window.setTimeout(() => map.invalidateSize(), 280);
+  return { map, destroy: () => { cancelAnimationFrame(raf); window.clearTimeout(t1); window.clearTimeout(t2); ro.disconnect(); map.remove(); } };
 }
 
 function batchPinIcon(batch, isSelected) {

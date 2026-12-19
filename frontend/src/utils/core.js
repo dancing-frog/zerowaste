@@ -11,11 +11,12 @@ export const STATUS_LABELS = Object.freeze({
   OPEN: "Open", PARTIALLY_CLAIMED: "Partially Claimed", CLAIMED: "Claimed", CHECKED_IN: "Checked In",
   PARTIALLY_DELIVERED: "Partially Delivered", DELIVERED: "Delivered", CANCELLED: "Cancelled", AUTO_RELEASED: "Auto-Released", EXPIRED: "Expired",
 });
-export const ACTIVE_BATCH_STATUSES = new Set([BATCH_STATUS.OPEN, BATCH_STATUS.PARTIALLY_CLAIMED, BATCH_STATUS.CLAIMED, BATCH_STATUS.CHECKED_IN]);
-export const DELIVERED_BATCH_STATUSES = new Set([BATCH_STATUS.DELIVERED, BATCH_STATUS.PARTIALLY_DELIVERED]);
+export const ACTIVE_CLAIM_STATUSES = new Set([CLAIM_STATUS.CLAIMED, CLAIM_STATUS.CHECKED_IN]);
 export const MAX_DISHES = 15, MAX_DISH_NAME_LEN = 80, MAX_TRAYS = 500, DEFAULT_SAFETY_MINUTES = 90, PIN_LEN = 4, AVG_MEALS_PER_TRAY = 15;
 export const EVENT_SURPLUS_RATES = Object.freeze({ wedding: 0.15, corporate: 0.12, private: 0.1 });
 
+const DEMO_CRITICAL_SAFETY_MS = 30 * MS_PER_SECOND, DEMO_URGENT_SAFETY_MS = 60 * MS_PER_SECOND;
+const STD_CRITICAL_SAFETY_MS = 5 * MS_PER_MINUTE, STD_URGENT_SAFETY_MS = 15 * MS_PER_MINUTE;
 const KG_FOOD_PER_MEAL = 0.35, CO2_KG_PER_KG_FOOD = 2.5, EARTH_RADIUS_KM = 6371;
 const toRad = (deg) => (deg * Math.PI) / 180;
 const isNum = (v) => typeof v === "number" && Number.isFinite(v);
@@ -36,10 +37,15 @@ export function haversineKm(a, b) {
   return EARTH_RADIUS_KM * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 }
 
-export function formatDistance(km) {
+export function formatCompactDistance(km) {
   if (!isNum(km) || km < 0) return "";
-  if (km < 1) return `${Math.max(10, Math.round(km * 100) * 10)} m away`;
-  return km < 10 ? `${km.toFixed(1)} km away` : `${Math.round(km)} km away`;
+  if (km < 1) return `${Math.max(10, Math.round(km * 100) * 10)} m`;
+  return km < 10 ? `${km.toFixed(1)} km` : `${Math.round(km)} km`;
+}
+
+export function formatDistance(km) {
+  const compact = formatCompactDistance(km);
+  return compact ? `${compact} away` : "";
 }
 
 export const buildMapsDirectionsUrl = (lat, lng) => hasValidCoords({ lat, lng }) ? `https://www.google.com/maps/dir/?api=1&destination=${lat}%2C${lng}` : null;
@@ -67,6 +73,7 @@ export function formatCountdown(ms) {
 
 export const computeRemainingRatio = (startMs, endMs, nowMs) => (!isNum(startMs) || !isNum(endMs) || endMs <= startMs ? 0 : clamp01((endMs - nowMs) / (endMs - startMs)));
 export const formatTimestamp = (ms) => (isNum(ms) ? new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "--");
+export const formatShortTime = (ms) => (isNum(ms) ? new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "");
 
 export function formatRelativeSync(lastSyncedMs, localNowMs) {
   if (!lastSyncedMs) return "Syncing...";
@@ -77,6 +84,11 @@ export function formatRelativeSync(lastSyncedMs, localNowMs) {
 export const resolveAppRoute = (p) => (typeof p === "string" && (p === "/app" || p.startsWith("/app/")) ? "/app" : "/");
 export const formatStatusLabel = (s) => STATUS_LABELS[s] || s;
 export const pluralizeTrays = (n) => (n === 1 ? "tray" : "trays");
+
+export function formatClaimBreakdown(claim) {
+  if (!Array.isArray(claim?.itemBreakdown) || !claim.itemBreakdown.length) return "";
+  return claim.itemBreakdown.map((it) => `${it.qty}\u00d7 ${it.name}`).join(", ");
+}
 
 export function formatClaimDishes(claim) {
   if (Array.isArray(claim?.itemBreakdown) && claim.itemBreakdown.length) return claim.itemBreakdown.map((it) => `${it.qty}x ${it.name}`).join(", ");
@@ -98,8 +110,8 @@ export const isExpiringCandidate = (b) => !b?.expired && (b?.status === BATCH_ST
 
 export function getSafetyUrgency(ms, demoMode) {
   if (ms == null) return "normal";
-  if (ms <= (demoMode ? 30 * MS_PER_SECOND : 10 * MS_PER_MINUTE)) return "critical";
-  return ms <= (demoMode ? 60 * MS_PER_SECOND : 25 * MS_PER_MINUTE) ? "urgent" : "normal";
+  if (ms <= (demoMode ? DEMO_CRITICAL_SAFETY_MS : STD_CRITICAL_SAFETY_MS)) return "critical";
+  return ms <= (demoMode ? DEMO_URGENT_SAFETY_MS : STD_URGENT_SAFETY_MS) ? "urgent" : "normal";
 }
 export const isClaimTimerCritical = (ms, demoMode) => ms != null && ms <= (demoMode ? 10 * MS_PER_SECOND : 3 * MS_PER_MINUTE);
 
@@ -130,8 +142,13 @@ export function computeDispatchStats(batches) {
   return { openNow, traysAvailable, inTransitTrays, traysRescued };
 }
 
-export function filterAndSortBatches({ batches, filterMode, sortMode, distanceMap }) {
-  const filtered = batches.filter((b) => (filterMode === "active" ? ACTIVE_BATCH_STATUSES.has(b.status) : filterMode === "delivered" ? DELIVERED_BATCH_STATUSES.has(b.status) : true));
+export function hasVolunteerActiveClaim(batch, volunteerId) {
+  const actor = (volunteerId || "").trim();
+  return Boolean(actor && Array.isArray(batch?.claimsList) && batch.claimsList.some((c) => c.volunteerId === actor && ACTIVE_CLAIM_STATUSES.has(c.status)));
+}
+
+export function getVolunteerActiveBatches({ batches, volunteerId, sortMode, distanceMap }) {
+  const filtered = batches.filter((b) => isPickableBatch(b) || hasVolunteerActiveClaim(b, volunteerId));
   return [...filtered].sort((a, b) => {
     if (sortMode === "nearest") {
       const da = distanceMap.has(a.batchId) ? distanceMap.get(a.batchId) : Infinity, db = distanceMap.has(b.batchId) ? distanceMap.get(b.batchId) : Infinity;
@@ -143,6 +160,56 @@ export function filterAndSortBatches({ batches, filterMode, sortMode, distanceMa
     }
     return (b.createdAt ?? 0) - (a.createdAt ?? 0);
   });
+}
+
+export function getVolunteerPastOrders(batches, volunteerId) {
+  const actor = (volunteerId || "").trim();
+  if (!actor) return [];
+  const orders = [];
+  for (const batch of batches) {
+    if (!Array.isArray(batch?.claimsList)) continue;
+    for (const claim of batch.claimsList) {
+      if (claim.volunteerId === actor && claim.status === CLAIM_STATUS.DELIVERED) orders.push({ batch, claim });
+    }
+  }
+  return orders.sort((a, b) => (b.claim.deliveredAt ?? b.batch.createdAt ?? 0) - (a.claim.deliveredAt ?? a.batch.createdAt ?? 0));
+}
+
+export function getHostActiveBatches(batches) {
+  return batches.filter(isPickableBatch).sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+}
+
+export function getHostClaimedItems(batches) {
+  const items = [];
+  for (const batch of batches) {
+    if (batch?.isLegacy || !Array.isArray(batch?.claimsList)) continue;
+    for (const claim of batch.claimsList) {
+      if (ACTIVE_CLAIM_STATUSES.has(claim.status)) items.push({ batch, claim });
+    }
+  }
+  return items.sort((a, b) => {
+    const aPending = a.claim.status === CLAIM_STATUS.CLAIMED, bPending = b.claim.status === CLAIM_STATUS.CLAIMED;
+    if (aPending !== bPending) return aPending ? -1 : 1;
+    if (aPending) return (a.claim.claimExpiresAt ?? Number.MAX_SAFE_INTEGER) - (b.claim.claimExpiresAt ?? Number.MAX_SAFE_INTEGER);
+    return (b.claim.checkedInAt ?? b.claim.claimedAt ?? 0) - (a.claim.checkedInAt ?? a.claim.claimedAt ?? 0);
+  });
+}
+
+export function getHostPastDeliveries(batches) {
+  const items = [];
+  for (const batch of batches) {
+    if (!Array.isArray(batch?.claimsList)) continue;
+    for (const claim of batch.claimsList) {
+      if (claim.status === CLAIM_STATUS.DELIVERED) items.push({ batch, claim });
+    }
+  }
+  return items.sort((a, b) => (b.claim.deliveredAt ?? b.batch.createdAt ?? 0) - (a.claim.deliveredAt ?? a.batch.createdAt ?? 0));
+}
+
+export function getHostExpiredBatches(batches) {
+  return batches
+    .filter((b) => Boolean(b?.expired) || b?.status === BATCH_STATUS.EXPIRED)
+    .sort((a, b) => (b.expiresAt ?? b.createdAt ?? 0) - (a.expiresAt ?? a.createdAt ?? 0));
 }
 
 export function validateHostItemRows(rows) {

@@ -102,9 +102,9 @@ describe("React component SSR smoke tests (all landing, workspace, and demo view
   it("renders TopBar, ToastStack, BatchCard, VolunteerDispatch, and HostPortal with pickupCode isolation", async () => {
     const { default: TopBar } = await vite.ssrLoadModule("/src/components/TopBar.jsx");
     const { default: ToastStack } = await vite.ssrLoadModule("/src/components/ToastStack.jsx");
-    const { default: BatchCard } = await vite.ssrLoadModule("/src/components/BatchCard.jsx");
+    const { default: BatchCard, PastOrderCard } = await vite.ssrLoadModule("/src/components/BatchCard.jsx");
     const { default: VolunteerDispatch } = await vite.ssrLoadModule("/src/components/VolunteerDispatch.jsx");
-    const { default: HostPortal } = await vite.ssrLoadModule("/src/components/HostPortal.jsx");
+    const { default: HostPortal, HostClaimedCard, PostBatchModal } = await vite.ssrLoadModule("/src/components/HostPortal.jsx");
 
     const topHtml = renderToStaticMarkup(React.createElement(TopBar, { lastSyncedAt: 1700000000000, isSyncing: false, syncError: null, localNowMs: 1700000005000, showDemoToggle: true, demoActive: true }));
     assert.match(topHtml, /Demo · ON/);
@@ -114,21 +114,77 @@ describe("React component SSR smoke tests (all landing, workspace, and demo view
     const toastHtml = renderToStaticMarkup(React.createElement(ToastStack, { toasts: [{ id: "t1", status: 409, tone: "error", title: "Conflict", detail: "Blocked" }], onDismiss: () => {} }));
     assert.match(toastHtml, /HTTP 409/);
 
-    const publicBatch = { ...SAMPLE_BATCH };
+    const publicBatch = {
+      ...SAMPLE_BATCH,
+      claimsList: [
+        ...SAMPLE_BATCH.claimsList,
+        { claimId: "clm_other", volunteerId: "vol-rohan", traysCount: 2, status: "CLAIMED", itemBreakdown: [{ itemId: "item_1", name: "Shahi Paneer", qty: 2 }] },
+      ],
+    };
     delete publicBatch.pickupCode;
-    const cardHtml = renderToStaticMarkup(React.createElement(BatchCard, { batch: publicBatch, nowMs: 1700000200000, volunteerId: "vol-priya", distanceKm: 1.4, isSelected: true }));
-    assert.match(cardHtml, /Imperial Courtyard/);
-    assert.match(cardHtml, /1\.4 km away/);
-    assert.match(cardHtml, /Check In/);
-    assert.doesNotMatch(cardHtml, /7391/);
+
+    const collapsedHtml = renderToStaticMarkup(React.createElement(BatchCard, { batch: publicBatch, nowMs: 1700000200000, volunteerId: "vol-priya", distanceKm: 1.4, isSelected: true, isExpanded: false, onToggleExpand: () => {} }));
+    assert.match(collapsedHtml, /Imperial Courtyard/);
+    assert.match(collapsedHtml, /5 of 16 trays/);
+    assert.match(collapsedHtml, /1\.4 km/);
+    assert.match(collapsedHtml, />Claim</);
+    assert.match(collapsedHtml, /Your pickup:/);
+    assert.match(collapsedHtml, /Check In/);
+    assert.doesNotMatch(collapsedHtml, /Select trays/);
+    assert.doesNotMatch(collapsedHtml, /Other Volunteers/);
+    assert.doesNotMatch(collapsedHtml, /vol-rohan/);
+    assert.doesNotMatch(collapsedHtml, /7391/);
+
+    const expandedHtml = renderToStaticMarkup(React.createElement(BatchCard, { batch: publicBatch, nowMs: 1700000200000, volunteerId: "vol-priya", distanceKm: 1.4, isSelected: true, isExpanded: true, onToggleExpand: () => {} }));
+    assert.match(expandedHtml, /Select trays/);
+    assert.match(expandedHtml, /Select all/);
+    assert.match(expandedHtml, /Confirm Claim/);
+    assert.match(expandedHtml, /History \(1\)/);
+
+    const pastHtml = renderToStaticMarkup(React.createElement(PastOrderCard, {
+      batch: publicBatch,
+      claim: { ...SAMPLE_BATCH.claimsList[0], status: "DELIVERED", deliveredAt: 1700001800000 },
+      isSelected: false,
+    }));
+    assert.match(pastHtml, /Imperial Courtyard/);
+    assert.match(pastHtml, /Delivered/);
+    assert.match(pastHtml, /8× Shahi Paneer, 3× Dal Makhani/);
+    assert.match(pastHtml, /11 trays/);
+    assert.doesNotMatch(pastHtml, /16 trays|Other Volunteers|Navigate|Check In|Select trays|7391|Demo/);
 
     const volHtml = renderToStaticMarkup(React.createElement(VolunteerDispatch, { batches: [publicBatch], loading: false, nowMs: 1700000200000, volunteerId: "vol-priya", busyByBatch: {} }));
     assert.match(volHtml, /Volunteer Dispatch/);
     assert.match(volHtml, /Open Batches/);
+    assert.match(volHtml, /role="tab"[^>]*>Active/);
+    assert.match(volHtml, /role="tab"[^>]*>Past Orders/);
+    assert.doesNotMatch(volHtml, /role="tab"[^>]*>(?:Delivered|All \()/);
 
-    const hostHtml = renderToStaticMarkup(React.createElement(HostPortal, { batches: [SAMPLE_BATCH], loading: false, nowMs: 1700000200000, presets: [] }));
-    assert.match(hostHtml, /Venue Pickup PIN/);
-    assert.match(hostHtml, /7391/);
+    const hostHtml = renderToStaticMarkup(React.createElement(HostPortal, { batches: [SAMPLE_BATCH], loading: false, nowMs: 1700000200000 }));
+    assert.match(hostHtml, /\+ Post Food/);
+    assert.match(hostHtml, /role="tab"[^>]*>Active/);
+    assert.match(hostHtml, /role="tab"[^>]*>Claimed/);
+    assert.match(hostHtml, /role="tab"[^>]*>Past Deliveries/);
+    assert.match(hostHtml, /role="tab"[^>]*>Expired/);
+    assert.match(hostHtml, /Shahi Paneer/);
+    assert.match(hostHtml, /5 trays available/);
+    assert.doesNotMatch(hostHtml, /Audit Trail|7391|Quick-fill|Demo Timers|\/ 15/);
+
+    const hostClaimHtml = renderToStaticMarkup(React.createElement(HostClaimedCard, { batch: SAMPLE_BATCH, claim: SAMPLE_BATCH.claimsList[0], nowMs: 1700000200000, copiedId: null }));
+    assert.match(hostClaimHtml, /vol-priya/);
+    assert.match(hostClaimHtml, /Imperial Courtyard/);
+    assert.match(hostClaimHtml, /8× Shahi Paneer, 3× Dal Makhani · 11 trays/);
+    assert.match(hostClaimHtml, /Auto-releases in/);
+    assert.match(hostClaimHtml, /7391/);
+    assert.match(hostClaimHtml, />Copy</);
+
+    const hostCheckedInHtml = renderToStaticMarkup(React.createElement(HostClaimedCard, { batch: SAMPLE_BATCH, claim: { ...SAMPLE_BATCH.claimsList[0], status: "CHECKED_IN" }, nowMs: 1700000200000, copiedId: null }));
+    assert.match(hostCheckedInHtml, /Checked in · En route/);
+    assert.doesNotMatch(hostCheckedInHtml, /7391/);
+
+    const modalHtml = renderToStaticMarkup(React.createElement(PostBatchModal, { onClose: () => {}, onCreateBatch: async () => ({}), onCreated: () => {} }));
+    assert.match(modalHtml, /Post Surplus Food/);
+    assert.match(modalHtml, />Food Items</);
+    assert.doesNotMatch(modalHtml, /Quick-fill|Demo Timers|\/ 15/);
   });
 
   it("renders isolated src/demo/ components (DemoControlBar, ConcurrencyArena, AwsProofDrawer)", async () => {
