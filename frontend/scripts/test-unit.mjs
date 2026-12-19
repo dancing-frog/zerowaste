@@ -26,6 +26,7 @@ import {
   isPickableBatch,
   pluralizeTrays,
   prefersReducedMotion,
+  requestCurrentLocation,
   resolveAppRoute,
   roundCoord,
   shortArnId,
@@ -238,5 +239,47 @@ describe("frontend batch, stats, sorting, urgency, and host form utilities", () 
     assert.equal(easeInOutCubic(0.5), 0.5);
     assert.equal(easeInOutCubic(1), 1);
     assert.equal(prefersReducedMotion(), false);
+  });
+
+  it("handles boundary values for countdown, distance, sync age, estimator clamping, and host rows", () => {
+    assert.equal(formatCountdown(9 * 60 * 1000 + 59 * 1000), "09:59");
+    assert.equal(formatCountdown(10 * 60 * 1000), "10m 00s");
+    assert.equal(formatCountdown(60 * 60 * 1000), "1h 00m");
+    assert.equal(formatDistance(0), "10 m away");
+    assert.equal(formatDistance(1), "1.0 km away");
+    assert.equal(formatDistance(10), "10 km away");
+    assert.equal(formatRelativeSync(1000, 2999), "Synced just now");
+    assert.equal(formatRelativeSync(1000, 3000), "Synced 2s ago");
+    assert.equal(formatRelativeSync(1000, 61000), "Synced 1m ago");
+
+    assert.equal(estimateEventWaste({ eventType: "private", guests: 5 }).surplusMeals, 2);
+    assert.equal(estimateEventWaste({ eventType: "unknown", guests: 5000 }).surplusMeals, 300);
+    assert.equal(validateHostItemRows([{ name: "  Dal  ", traysTotal: "500" }]).valid, true);
+    assert.equal(validateHostItemRows([{ name: "Dal", traysTotal: "abc" }]).valid, false);
+    assert.equal(computeLandingImpact([]).totalBatches, 0);
+  });
+
+  it("handles requestCurrentLocation across unavailable, success, Null Island, and permission denied", async () => {
+    const origGeo = globalThis.navigator?.geolocation;
+    const setGeo = (geo) => Object.defineProperty(globalThis.navigator, "geolocation", { value: geo, configurable: true });
+    try {
+      setGeo(undefined);
+      assert.equal((await requestCurrentLocation()).ok, false);
+
+      setGeo({ getCurrentPosition: (ok) => ok({ coords: { latitude: 28.6139399, longitude: 77.2090211 } }) });
+      const good = await requestCurrentLocation();
+      assert.equal(good.ok, true);
+      assert.deepEqual(good.coords, { lat: 28.61394, lng: 77.209021 });
+
+      setGeo({ getCurrentPosition: (ok) => ok({ coords: { latitude: 0, longitude: 0 } }) });
+      assert.equal((await requestCurrentLocation()).ok, false);
+
+      setGeo({ getCurrentPosition: (_ok, err) => err({ message: "Denied" }) });
+      const denied = await requestCurrentLocation();
+      assert.equal(denied.ok, false);
+      assert.equal(denied.error, "Denied");
+    } finally {
+      setGeo(origGeo);
+    }
   });
 });

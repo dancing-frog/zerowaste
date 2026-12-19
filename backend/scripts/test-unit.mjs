@@ -289,5 +289,43 @@ describe("domain responses, formatting, status derivation, and update builders",
     assert.match(noShowParams.ConditionExpression, /#claims\.#claimId\.claimedAt = :claimedAt/);
     assert.equal(noShowParams.ExpressionAttributeValues[":claimedAt"], 1000);
     assert.match(noShowParams.UpdateExpression, /releasedAt = :now/);
+
+    const emptyRefund = buildClaimRefundUpdateParams({
+      tableName: "FoodBatches",
+      batchId: "b-1",
+      claimId: "clm_2",
+      volunteerId: "vol-1",
+      refundItems: [],
+      traysCount: 0,
+      nextStatus: CLAIM_STATUS.CANCELLED,
+      timestampField: "cancelledAt",
+      historyEntry: createHistoryEntry({ event: HISTORY_EVENT.CANCELLED, at: 5000, actor: "vol-1", note: "Empty" }),
+      now: 5000,
+    });
+    assert.equal("#items" in emptyRefund.ExpressionAttributeNames, false);
+  });
+
+  it("handles boundary edge cases in formatBatch, buildAlertDishLines, deriveBatchStatus, and base64 parsing", () => {
+    const badB64 = Buffer.from("{bad-json", "utf8").toString("base64");
+    assert.ok(parseJsonBody({ body: badB64, isBase64Encoded: true }).error);
+    assert.equal(Object.is(validateCoordinates(28.6, -0.0000001).lng, 0), true);
+
+    assert.equal(
+      deriveBatchStatus({ traysTotal: 0, traysAvailable: 0, expired: false, traysDelivered: 0, hasClaimed: false, hasCheckedIn: false }),
+      BATCH_STATUS.OPEN
+    );
+    assert.equal(formatBatch(null), null);
+
+    const multiNoClaims = formatBatch({
+      batchId: "b-nc",
+      traysTotal: 5,
+      traysAvailable: 5,
+      itemOrder: ["item_1"],
+      items: { item_1: { itemId: "item_1", name: "Dal", traysTotal: 5, traysAvailable: 5 } },
+      claims: null,
+    });
+    assert.deepEqual(multiNoClaims.claimsList, []);
+    assert.equal(multiNoClaims.status, BATCH_STATUS.OPEN);
+    assert.deepEqual(buildAlertDishLines(multiNoClaims), ["Available Dishes:", "- Dal: 5 trays"]);
   });
 });
