@@ -21,9 +21,11 @@ registerHooks({
 const {
   AUTH_ROLES,
   clearSession,
+  confirmForgotPassword,
   confirmSignUp,
   decodeJwtPayload,
   extractPrincipalFromToken,
+  forgotPassword,
   getValidIdToken,
   loadSession,
   refreshAuthSession,
@@ -103,6 +105,19 @@ describe("frontend zero-dependency Cognito auth client", () => {
 
     await resendConfirmationCode({ username: "new-host" });
     assert.equal(lastReq.init.headers["X-Amz-Target"], "AWSCognitoIdentityProviderService.ResendConfirmationCode");
+
+    await forgotPassword({ username: " expvol " });
+    assert.equal(lastReq.init.headers["X-Amz-Target"], "AWSCognitoIdentityProviderService.ForgotPassword");
+    assert.equal(JSON.parse(lastReq.init.body).Username, "expvol");
+
+    await confirmForgotPassword({ username: "expvol", code: " 654321 ", newPassword: "NewPassword1" });
+    assert.equal(lastReq.init.headers["X-Amz-Target"], "AWSCognitoIdentityProviderService.ConfirmForgotPassword");
+    assert.deepEqual(JSON.parse(lastReq.init.body), {
+      ClientId: "client-test-123",
+      Username: "expvol",
+      ConfirmationCode: "654321",
+      Password: "NewPassword1",
+    });
   });
 
   it("signs in via USER_PASSWORD_AUTH, maps friendly Cognito errors, and refreshes expiring sessions automatically", async () => {

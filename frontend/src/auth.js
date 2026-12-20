@@ -123,6 +123,22 @@ export async function resendConfirmationCode({ username }) {
   });
 }
 
+export async function forgotPassword({ username }) {
+  return cognitoCall("ForgotPassword", {
+    ClientId: COGNITO_CLIENT_ID,
+    Username: username.trim(),
+  });
+}
+
+export async function confirmForgotPassword({ username, code, newPassword }) {
+  return cognitoCall("ConfirmForgotPassword", {
+    ClientId: COGNITO_CLIENT_ID,
+    Username: username.trim(),
+    ConfirmationCode: String(code || "").trim(),
+    Password: newPassword,
+  });
+}
+
 export async function signIn({ username, password }) {
   const res = await cognitoCall("InitiateAuth", {
     AuthFlow: "USER_PASSWORD_AUTH",

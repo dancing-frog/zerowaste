@@ -462,7 +462,7 @@ button { cursor: pointer; } button:disabled { cursor: not-allowed; opacity: 0.56
 .host-pin-lookup__label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-muted); }
 .host-pin-lookup__code { font-size: 22px; font-weight: 800; letter-spacing: 0.16em; color: var(--forest); line-height: 1; }
 
-.modal-backdrop { position: fixed; inset: 0; z-index: 1300; background: rgba(28, 25, 23, 0.45); backdrop-filter: blur(3px); display: flex; align-items: flex-start; justify-content: center; padding: clamp(16px, 4vh, 40px) 16px; overflow-y: auto; }
+.modal-backdrop { position: fixed; inset: 0; z-index: 1300; background: rgba(28, 25, 23, 0.52); display: flex; align-items: flex-start; justify-content: center; padding: clamp(16px, 4vh, 40px) 16px; overflow-y: auto; }
 .modal-dialog { width: 100%; max-width: 620px; background: var(--bg-surface); border: 1px solid var(--border-stone); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); padding: 22px 24px; display: flex; flex-direction: column; gap: 16px; animation: zw-toast-in 160ms ease-out; }
 .modal-dialog--auth { max-width: 440px; margin-top: clamp(12px, 5vh, 52px); }
 .auth-tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--border-stone); }
@@ -476,6 +476,7 @@ button { cursor: pointer; } button:disabled { cursor: not-allowed; opacity: 0.56
 .auth-role-option__title { font-size: 13px; font-weight: 700; color: var(--ink-primary); }
 .auth-role-option__desc { font-size: 11.5px; color: var(--ink-muted); line-height: 1.35; }
 .auth-confirm-links { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.auth-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .auth-modal__footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 12px; border-top: 1px solid var(--border-stone); flex-wrap: wrap; }
 .modal-dialog__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .modal-dialog__title { font-size: 18px; font-weight: 800; color: var(--ink-primary); margin-bottom: 2px; }

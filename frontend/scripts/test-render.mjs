@@ -116,6 +116,7 @@ describe("React component SSR smoke tests (all landing, workspace, and demo view
     const authHtml = renderToStaticMarkup(React.createElement(AuthModal, { showDemoEntry: true, onNavigateHome: () => {} }));
     assert.match(authHtml, /Sign In/);
     assert.match(authHtml, /Create Account/);
+    assert.match(authHtml, /Forgot password\?/);
     assert.match(authHtml, /Try Demo Mode/);
     assert.match(authHtml, /Back to Home/);
 
